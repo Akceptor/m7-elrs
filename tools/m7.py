@@ -206,6 +206,9 @@ def build(component):
     env["PLATFORMIO_CORE_DIR"] = str(ROOT / "build/platformio")
     env["PLATFORMIO_SETTING_ENABLE_TELEMETRY"] = "no"
     if component == "bootloader":
+        # IDF 4.4's bundled component manager crashes on import with current `schema`
+        # releases; the bootloader has no managed components, so turn it off.
+        env["IDF_COMPONENT_MANAGER"] = "0"
         # IDF uses an isolated project copy so sdkconfig and CMake output stay ignored.
         path = ROOT / "build/bootloader"
         if path.exists():
@@ -256,7 +259,15 @@ def component_artifacts(component):
             raise ValueError("expected exactly one Meshtastic application image")
         return [candidates[0], directory / "partitions.bin"]
     directory = ROOT / "build/bootloader/.pio/build/m7_bootloader"
-    return [directory / "bootloader.bin", directory / "partitions.bin"]
+    return [directory / "bootloader.bin", directory / "partitions.bin", directory / "bootloader.elf"]
+
+
+def validate_bootloader_symbols(output):
+    defined = {line.split()[-1] for line in output.splitlines()
+               if len(line.split()) == 3 and line.split()[1] in ("T", "t")}
+    missing = {"bootloader_before_init", "bootloader_after_init"} - defined
+    if missing:
+        raise ValueError("bootloader slot-switch hook not linked: " + ", ".join(sorted(missing)))
 
 
 def validate_symbols(output):
@@ -300,6 +311,7 @@ def package():
     if not nm:
         raise ValueError("ESP32-S3 nm tool missing; cannot verify radio updater absence")
     validate_symbols(run([nm[0], "-C", artifacts["elrs"][2]], capture=True))
+    validate_bootloader_symbols(run([nm[0], artifacts["bootloader"][2]], capture=True))
     directory = ROOT / "dist"
     directory.mkdir(exist_ok=True)
     outputs = [("bootloader.bin", artifacts["bootloader"][0], 0),

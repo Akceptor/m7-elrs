@@ -113,12 +113,13 @@ new file mode 100644
 index 00000000..be66b5dd
 --- /dev/null
 +++ b/src/lib/Handset/M7Udp.cpp
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,94 @@
 +#include "targets.h"
 +#ifdef USE_UDP_HANDSET
 +#include "M7Udp.h"
 +#include "M7Input.h"
 +#include <ESP32_CH390.h>
++#include <driver/spi_master.h>
 +#include <WiFiUdp.h>
 +#include <esp_ota_ops.h>
 +#include <cstring>
@@ -646,7 +647,7 @@ diff --git a/src/targets/unified.ini b/src/targets/unified.ini
 index 41910147..1e301abb 100644
 --- a/src/targets/unified.ini
 +++ b/src/targets/unified.ini
-@@ -410,3 +410,29 @@ extends = env:Unified_ESP32C3_LR1121_RX_via_UART
+@@ -410,3 +410,30 @@ extends = env:Unified_ESP32C3_LR1121_RX_via_UART
  
  [env:Unified_ESP32C3_LR1121_RX_via_WIFI]
  extends = env:Unified_ESP32C3_LR1121_RX_via_UART
@@ -657,6 +658,7 @@ index 41910147..1e301abb 100644
 +extra_scripts =
 +    ${env_common_esp32.extra_scripts}
 +    pre:m7_guard_nvs.py
++board_config = elecrow.tx_900.thinknode-m7
 +board_build.partitions = m7_dual.csv
 +board_upload.flash_size = 8MB
 +board_build.flash_mode = qio
@@ -671,7 +673,7 @@ index 41910147..1e301abb 100644
 +    -D RADIO_LR1110=1
 +    -D USE_UDP_HANDSET=1
 +    -D M7_DUAL_BOOT=1
-+    -D Regulatory_Domain_EU_868
++    -DRegulatory_Domain_EU_868
 +    -O2
 +lib_deps =
 +    ${env:Unified_ESP32S3_LR1121_TX_via_UART.lib_deps}

@@ -2,7 +2,7 @@
 
 Local integration project for the ESP32-S3 / LR1110 / CH390D ThinkNode M7. It builds an Ethernet-controlled ExpressLRS v3 transmitter beside Meshtastic, with a shared partition table and an ESP32-S3 bootloader that switches applications after three quick power cycles.
 
-**Firmware builds are currently unverified.** Host tests pass, but the build environment cannot download PlatformIO packages. See [BUILD-STATUS.md](BUILD-STATUS.md) for the exact results. No binary produced by this project has been flashed or tested on hardware.
+**Firmware builds and packages, but nothing has been tested on hardware.** See [BUILD-STATUS.md](BUILD-STATUS.md) for build results and the required PlatformIO environment.
 
 ## Sources and layout
 

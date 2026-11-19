@@ -1,0 +1,16 @@
+{
+  "elecrow": {
+    "name": "Elecrow",
+    "tx_900": {
+      "thinknode-m7": {
+        "product_name": "Elecrow ThinkNode M7",
+        "lua_name": "ThinkNode M7",
+        "layout_file": "Elecrow ThinkNode M7.json",
+        "upload_methods": ["uart"],
+        "min_version": "3.6.0",
+        "platform": "esp32-s3",
+        "firmware": "Unified_ESP32S3_LR1121_TX_M7"
+      }
+    }
+  }
+}

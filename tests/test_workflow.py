@@ -117,6 +117,19 @@ class RadioSymbolTests(unittest.TestCase):
         m7.validate_symbols("40370000 T LR1121Driver::Begin()\n40371000 T m7UdpRcActive(unsigned int)")
 
 
+class BootloaderSymbolTests(unittest.TestCase):
+    def test_rejects_stock_bootloader_without_hooks(self):
+        with self.assertRaisesRegex(ValueError, "slot-switch hook"):
+            m7.validate_bootloader_symbols("403c8000 T call_start_cpu0\n         U bootloader_hooks_include")
+
+    def test_rejects_undefined_hook_reference(self):
+        with self.assertRaisesRegex(ValueError, "slot-switch hook"):
+            m7.validate_bootloader_symbols("         U bootloader_after_init\n403c9000 T bootloader_before_init")
+
+    def test_accepts_linked_hooks(self):
+        m7.validate_bootloader_symbols("403c9000 T bootloader_after_init\n403c9010 T bootloader_before_init")
+
+
 class ArtifactSelectionTests(unittest.TestCase):
     def test_merged_factory_image_is_never_selected_as_application(self):
         from unittest.mock import patch
