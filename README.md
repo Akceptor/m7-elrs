@@ -1,0 +1,116 @@
+# ThinkNode M7: ExpressLRS + Meshtastic
+
+Local integration project for the ESP32-S3 / LR1110 / CH390D ThinkNode M7. It builds an Ethernet-controlled ExpressLRS v3 transmitter beside Meshtastic, with a shared partition table and an ESP32-S3 bootloader that switches applications after three quick power cycles.
+
+**Firmware builds are currently unverified.** Host tests pass, but the build environment cannot download PlatformIO packages. See [BUILD-STATUS.md](BUILD-STATUS.md) for the exact results. No binary produced by this project has been flashed or tested on hardware.
+
+## Sources and layout
+
+`sources.json` pins ExpressLRS to `Akceptor/ElrsDual` v3.6.3 base revision `288efe1acf223e479f81349d68dda5505135301a` and Meshtastic to `Akceptor/meshtastic_firmware` revision `1b6fd3a06cf8c28494792a61dbfa3e32ce746cde` (`develop-2.7.26`). Patches modify those exact revisions; overlays add board-specific files. Preparation creates independent disposable checkouts under ignored `build/` and leaves sibling repositories unchanged.
+
+`bootloader/` adapts the ElrsDual slot-switch hook for S3, using ESP-IDF 4.4.5 through pinned PlatformIO packages. All applications receive the same root `partitions.csv`:
+
+| Contents | Offset | Size |
+| --- | --- | --- |
+| Shared NVS | `0x9000` | `0x5000` |
+| OTA selection | `0xe000` | `0x2000` |
+| Meshtastic (`app0`) | `0x10000` | `0x2f0000` |
+| Meshtastic LittleFS (`spiffs`) | `0x300000` | `0x100000` |
+| ExpressLRS (`app1`) | `0x400000` | `0x300000` |
+| ExpressLRS SPIFFS (`elrsfs`) | `0x700000` | `0x40000` |
+| Boot counter (`slotctr`) | `0x740000` | `0x1000` |
+
+Meshtastic's existing NVS, OTA metadata, and filesystem offsets stay in place. The old firmware must already use those offsets; inspect its partition table before installation. A backup is still required.
+
+## Build and test
+
+Install PlatformIO Core 6 and a host C/C++ compiler, and make `pio` available on PATH. Python 3.9 or newer runs the integration tooling; use a Python version supported by PlatformIO for its own environment. Set `M7_PIO=/absolute/path/to/pio` when it is installed outside PATH.
+
+```sh
+python3 -m unittest discover -s tests -v
+python3 tools/m7.py prepare --local-root ..
+python3 tools/m7.py build elrs
+python3 tools/m7.py build meshtastic
+python3 tools/m7.py build bootloader
+python3 tools/m7.py package
+```
+
+Preparation prefers sibling `ElrsDual` and `meshtastic_firmware` repositories; without local copies it clones the SSH URLs in `sources.json`. Network access is still needed for frameworks, toolchains and libraries. Build logs are `build/elrs.log`, `build/meshtastic.log`, and `build/bootloader.log`.
+
+Preparation refuses to overwrite local changes. When changing this project's patches or overlays, move the corresponding `build/<source>` directory **and** `build/<source>.prepared.json` marker aside, then prepare again. For example, after changing ELRS:
+
+```sh
+mv build/expresslrs build/expresslrs-old
+mv build/expresslrs.prepared.json build/expresslrs-old.prepared.json
+python3 tools/m7.py prepare --local-root ..
+```
+
+The Arduino pre-script guards the framework's automatic NVS erase recovery for M7 builds. It edits only the framework package inside this repository's `build/platformio` directory; unsupported framework code fails the build instead of proceeding without the guard. An NVS initialization error stops boot rather than erasing shared settings. Application NVS recovery erases are also disabled in ELRS.
+
+Packaging requires three recorded successful builds, unchanged artifacts and recipes, matching compiled partition tables, ESP32-S3 image checksums/hashes, and images that fit their slots. It checks the ELRS ELF symbol table for radio updater functions and the LR1121 firmware payload. Only then does it produce `dist/` with four flash images and a provenance/hash manifest. No command in `tools/m7.py` uploads firmware.
+
+Ignored ELRS `super_defines.txt` overrides are rejected. Make reviewed configuration changes in the tracked patches instead. Meshtastic's stock combined factory-image generation is disabled; use only the validated `dist/` package with the custom bootloader.
+
+## Ethernet handset
+
+CH390D uses SPI3: CS21, SCK47, MOSI48, MISO14, INT45. The radio uses SPI2 with SCK11, MISO9, MOSI10, NSS12, reset39, BUSY13, DIO1=38. GPIO4 is not configured by ELRS. The TCXO is configured for 1.8 V.
+
+Ethernet starts with DHCP and falls back to `192.168.88.50/24`, gateway `192.168.88.1`, after five seconds without an address. UDP port **5005** accepts one or more complete CRSF frames in a datagram, up to 1472 bytes:
+
+```text
+[0xEE or 0xC8] [length] [type] [payload] [CRC8 polynomial 0xD5]
+```
+
+The length byte counts type, payload and CRC. RC frame type `0x16` contains 16 packed 11-bit channels (22 payload bytes, 26 total frame bytes). A typical computer sender transmits valid RC frames at 50–250 Hz. Telemetry and Lua replies return to the source address/port of the last accepted frame. Malformed frames cannot refresh the input watchdog or redirect replies. Unsupported extended frames may be ignored by the standard CRSF handler.
+
+No RC frame for **500 ms** stops RF packet transmission, allowing the receiver's own failsafe to engage. Before the first valid RC frame, RF transmission is also blocked. This transport has no authentication: use an isolated network or direct cable.
+
+Automatic Wi-Fi fallback is disabled on M7 so idle startup cannot switch away from Ethernet operation. Explicit Wi-Fi mode selection remains available for configuration, with firmware and radio upload endpoints disabled.
+
+Initial radio modes are **EU868 100 Hz / 50 Hz LoRa (SF7 / SF8)**. Faster SF5/SF6 modes, GFSK, 2.4 GHz and dual-band modes are excluded. LR1110 firmware writes and the LR1121 firmware image are compiled out. The nominal power table is 10/14/17/20 dBm with a 14 dBm default; actual RF output and receiver compatibility require measurement and hardware testing.
+
+## Switch applications
+
+- Three quick power cycles select the other valid application. The first two counted boots pause for about two seconds; interrupt power during that window. A settled boot clears the count. EN/reset is expected to report a counted reset on S3 but requires hardware confirmation. Software, USB/JTAG and watchdog resets do not count.
+- ELRS → Meshtastic: use Lua **FW Slot → Meshtastic**, or send exactly the five ASCII bytes `SLOT0` to UDP port **5006**.
+- Meshtastic → ELRS: use the client's reboot-to-OTA command (`meshtastic --reboot-ota` with clients that expose it). Both the deprecated `reboot_ota_seconds` request and the newer `ota_request` select ELRS; neither starts a firmware updater. Selection errors leave the current app running.
+
+Selection validates the shared layout and target image before changing OTA metadata. All firmware self-update routes that could overwrite the other application are disabled. Update applications over USB with explicit offsets. A deliberate Meshtastic factory reset/whole-NVS erase can still remove ELRS settings.
+
+## USB installation after build and hardware review
+
+Do not install from this project until the builds and packaging checks succeed and the board's current layout is confirmed. **Never flash a stock ELRS LR1121 image to this LR1110 board:** its updater can erase the radio firmware. Do not use `pio run -t upload`; its default application and OTA-data offsets are unsuitable for this layout.
+
+The following commands are reference instructions, not an executed installation. Use your actual serial port and an esptool 4.x environment. Close serial monitors first. Store backups in the ignored `backups/` directory; they contain private keys and network configuration.
+
+```sh
+mkdir -p backups
+meshtastic --port <PORT> --export-config > backups/m7-config.yaml
+python -m esptool --chip esp32s3 -p <PORT> read_flash 0 0x800000 backups/m7-full.bin
+```
+
+Keep the channel URL/private-key backup separately and verify that the full dump is exactly 8 MB. From the project root, install the validated package:
+
+```sh
+python -m esptool --chip esp32s3 -p <PORT> write_flash \
+  --flash_mode dio --flash_freq 80m --flash_size 8MB \
+  0x0 dist/bootloader.bin \
+  0x8000 dist/partitions.bin \
+  0x10000 dist/meshtastic.bin \
+  0x400000 dist/expresslrs.bin
+```
+
+On first installation only, initialize the newly allocated ELRS filesystem and counter sectors:
+
+```sh
+python -m esptool --chip esp32s3 -p <PORT> erase_region 0x700000 0x40000
+python -m esptool --chip esp32s3 -p <PORT> erase_region 0x740000 0x1000
+```
+
+These commands do not erase shared NVS, existing OTA data, or the Meshtastic filesystem. Existing OTA selection may boot either installed application. Verify Meshtastic configuration first, then switching in both directions, radio identity, Ethernet addressing, RC timeout, receiver compatibility, and output power. Keep the original full dump available for recovery.
+
+## References and license
+
+Firmware patches and the bootloader adaptation derive from [Akceptor/ElrsDual](https://github.com/Akceptor/ElrsDual), [ExpressLRS](https://github.com/ExpressLRS/ExpressLRS), and [Akceptor/meshtastic_firmware](https://github.com/Akceptor/meshtastic_firmware). This integration is GPL-3.0; upstream files retain their original notices/licenses.
+
+Implementation references: [IDF custom bootloader hooks](https://docs.espressif.com/projects/esp-idf/en/v4.4.8/esp32/api-guides/bootloader.html#custom-bootloader), [IDF 4.4.5 S3 reset handling](https://github.com/espressif/esp-idf/blob/v4.4.5/components/bootloader_support/src/esp32s3/bootloader_esp32s3.c), [Arduino 2.0.11 startup/NVS recovery](https://github.com/espressif/arduino-esp32/blob/2.0.11/cores/esp32/esp32-hal-misc.c), and [Arduino 2.0.17 startup/NVS recovery](https://github.com/espressif/arduino-esp32/blob/2.0.17/cores/esp32/esp32-hal-misc.c).

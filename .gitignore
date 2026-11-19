@@ -4,4 +4,6 @@ __pycache__/
 *.pyc
 !*.json
 !*.txt
+!*.csv
+/backups/
 

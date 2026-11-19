@@ -1,0 +1,142 @@
+diff --git a/extra_scripts/esp32_extra.py b/extra_scripts/esp32_extra.py
+index f7698561a..d455104b1 100755
+--- a/extra_scripts/esp32_extra.py
++++ b/extra_scripts/esp32_extra.py
+@@ -68,7 +68,8 @@ def esp32_create_combined_bin(source, target, env):
+     esptool.main(cmd)
+ 
+ 
+-env.AddPostAction("$BUILD_DIR/${PROGNAME}.bin", esp32_create_combined_bin)
++if not any("M7_DUAL_BOOT" in str(flag) for flag in env.get("BUILD_FLAGS", [])):
++    env.AddPostAction("$BUILD_DIR/${PROGNAME}.bin", esp32_create_combined_bin)
+ 
+ esp32_kind = env.GetProjectOption("custom_esp32_kind")
+ if esp32_kind == "esp32":
+diff --git a/src/FSCommon.h b/src/FSCommon.h
+index c85c07962..141396ed8 100644
+--- a/src/FSCommon.h
++++ b/src/FSCommon.h
+@@ -35,7 +35,11 @@ using namespace STM32_LittleFS_Namespace;
+ // ESP32 version
+ #include "LittleFS.h"
+ #define FSCom LittleFS
++#ifdef M7_DUAL_BOOT
++#define FSBegin() FSCom.begin(true, "/littlefs", 10, "spiffs")
++#else
+ #define FSBegin() FSCom.begin(true) // format on failure
++#endif
+ #define FILE_O_WRITE "w"
+ #define FILE_O_READ "r"
+ #endif
+diff --git a/src/modules/AdminModule.cpp b/src/modules/AdminModule.cpp
+index d7870c178..72dc17b6c 100644
+--- a/src/modules/AdminModule.cpp
++++ b/src/modules/AdminModule.cpp
+@@ -15,6 +15,9 @@
+ #include "Router.h"
+ #include "configuration.h"
+ #include "main.h"
++#ifdef M7_DUAL_BOOT
++#include "M7DualBoot.h"
++#endif
+ #ifdef ARCH_NRF52
+ #include "main.h"
+ #endif
+@@ -234,7 +237,32 @@ bool AdminModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshta
+         reboot(r->reboot_seconds);
+         break;
+     }
++    #ifdef M7_DUAL_BOOT
++    case meshtastic_AdminMessage_reboot_ota_seconds_tag: {
++        // Legacy clients use --reboot-ota; no firmware update is performed.
++        if (r->reboot_ota_seconds < 0) {
++            rebootAtMsec = 0;
++            break;
++        }
++        if (!m7SwitchToELRS()) {
++            sendWarningAndLog("Cannot switch: ELRS slot missing or invalid");
++            break;
++        }
++        sendWarningAndLog("Rebooting to ExpressLRS");
++        rebootAtMsec = millis() + 1000;
++        break;
++    }
++    #endif
+     case meshtastic_AdminMessage_ota_request_tag: {
++#ifdef M7_DUAL_BOOT
++        // On this board the second application is ELRS, never an OTA loader.
++        if (!m7SwitchToELRS()) {
++            sendWarningAndLog("Cannot switch: ELRS slot missing or invalid");
++            break;
++        }
++        sendWarningAndLog("Rebooting to ExpressLRS; USB only for firmware updates");
++        rebootAtMsec = millis() + 1000;
++#else
+ #if defined(ARCH_ESP32)
+         LOG_INFO("OTA Requested");
+ 
+@@ -281,6 +309,7 @@ bool AdminModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshta
+         int s = 1; // Reboot in 1 second, hard coded
+         LOG_INFO("Reboot in %d seconds", s);
+         rebootAtMsec = (s < 0) ? 0 : (millis() + s * 1000);
++#endif
+         break;
+     }
+     case meshtastic_AdminMessage_shutdown_seconds_tag: {
+diff --git a/src/platform/esp32/MeshtasticOTA.cpp b/src/platform/esp32/MeshtasticOTA.cpp
+index 20a3c59cc..4ea877373 100644
+--- a/src/platform/esp32/MeshtasticOTA.cpp
++++ b/src/platform/esp32/MeshtasticOTA.cpp
+@@ -96,6 +96,10 @@ bool checkOTACapability(const esp_app_desc_t *app_desc, uint8_t method)
+ 
+ bool trySwitchToOTA()
+ {
++#ifdef M7_DUAL_BOOT
++    // Only M7DualBoot may select app1, after validating the shared layout.
++    return false;
++#else
+     const esp_partition_t *part = getAppPartition();
+ 
+     if (part == NULL) {
+@@ -111,15 +115,20 @@ bool trySwitchToOTA()
+     }
+ 
+     return true;
++#endif
+ }
+ 
+ const char *getVersion()
+ {
++#ifdef M7_DUAL_BOOT
++    return ""; // app1 contains ELRS, not a Meshtastic OTA loader.
++#else
+     const esp_partition_t *part = getAppPartition();
+     static esp_app_desc_t app_desc;
+     if (!getAppDesc(part, &app_desc))
+         return "";
+     return app_desc.version;
++#endif
+ }
+ 
+ } // namespace MeshtasticOTA
+diff --git a/variants/esp32s3/ELECROW-ThinkNode-M7/platformio.ini b/variants/esp32s3/ELECROW-ThinkNode-M7/platformio.ini
+index 565a9dca2..c12aa07cb 100644
+--- a/variants/esp32s3/ELECROW-ThinkNode-M7/platformio.ini
++++ b/variants/esp32s3/ELECROW-ThinkNode-M7/platformio.ini
+@@ -1,10 +1,16 @@
+ [env:thinknode_m7]
+ extends = esp32s3_base
+ board = ThinkNode-M7
++board_build.partitions = partition-table-8MB-elrs.csv
++board_upload.maximum_size = 3080192
++extra_scripts =
++  ${esp32s3_base.extra_scripts}
++  pre:m7_guard_nvs.py
+ 
+ build_flags = 
+   ${esp32s3_base.build_flags}
+   -D ELECROW_ThinkNode_M7
++  -D M7_DUAL_BOOT=1
+   -D HAS_UDP_MULTICAST=1
+   -D BOARD_HAS_PSRAM
+   -I variants/esp32s3/ELECROW-ThinkNode-M7

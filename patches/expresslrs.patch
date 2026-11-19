@@ -1,0 +1,678 @@
+diff --git a/src/lib/CONFIG/config.cpp b/src/lib/CONFIG/config.cpp
+index f0f9f83f..1b3f617c 100644
+--- a/src/lib/CONFIG/config.cpp
++++ b/src/lib/CONFIG/config.cpp
+@@ -110,11 +110,13 @@ void TxConfig::Load()
+ 
+     // Initialize NVS
+     esp_err_t err = nvs_flash_init();
++#if !defined(M7_DUAL_BOOT)
+     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND)
+     {
+         ESP_ERROR_CHECK(nvs_flash_erase());
+         err = nvs_flash_init();
+     }
++#endif
+     ESP_ERROR_CHECK( err );
+     ESP_ERROR_CHECK(nvs_open("ELRS", NVS_READWRITE, &handle));
+ 
+diff --git a/src/lib/Handset/CRSFHandset.cpp b/src/lib/Handset/CRSFHandset.cpp
+index d9c5a3ca..9ab266d6 100644
+--- a/src/lib/Handset/CRSFHandset.cpp
++++ b/src/lib/Handset/CRSFHandset.cpp
+@@ -3,6 +3,9 @@
+ #include "FIFO.h"
+ #include "logging.h"
+ #include "helpers.h"
++#ifdef USE_UDP_HANDSET
++#include "M7Udp.h"
++#endif
+ 
+ #if defined(CRSF_TX_MODULE) && !defined(UNIT_TEST)
+ #include "device.h"
+@@ -61,6 +64,10 @@ static const int UARTwdtInterval = 1000;
+ 
+ void CRSFHandset::Begin()
+ {
++#ifdef USE_UDP_HANDSET
++    m7UdpBegin();
++    return;
++#endif
+     DBGLN("About to start CRSF task...");
+ 
+     UARTwdtLastChecked = millis() + UARTwdtInterval; // allows a delay before the first time the UARTwdt() function is called
+@@ -127,6 +134,9 @@ void CRSFHandset::Begin()
+ 
+ void CRSFHandset::End()
+ {
++#ifdef USE_UDP_HANDSET
++    return;
++#endif
+     uint32_t startTime = millis();
+     while (SerialOutFIFO.peek() > 0)
+     {
+@@ -363,7 +373,11 @@ bool CRSFHandset::ProcessPacket()
+ 
+     CRSFHandset::dataLastRecv = micros();
+ 
+-    if (!controllerConnected)
++    if (!controllerConnected
++#ifdef USE_UDP_HANDSET
++        && inBuffer.asRCPacket_t.header.type == CRSF_FRAMETYPE_RC_CHANNELS_PACKED
++#endif
++    )
+     {
+         controllerConnected = true;
+         DBGLN("CRSF UART Connected");
+@@ -420,6 +434,20 @@ void CRSFHandset::alignBufferToSync(uint8_t startIdx)
+ 
+ void CRSFHandset::handleInput()
+ {
++#ifdef USE_UDP_HANDSET
++    m7UdpPoll([this](const uint8_t *frame, size_t length) {
++        memset(&inBuffer, 0, sizeof(inBuffer));
++        memcpy(inBuffer.asUint8_t, frame, length);
++        ProcessPacket(); // normal channels, model selection, MSP and Lua routing
++        if (frame[2] == CRSF_FRAMETYPE_RC_CHANNELS_PACKED && RCdataCallback) RCdataCallback();
++    });
++    if (controllerConnected && !m7UdpRcActive(micros())) {
++        controllerConnected = false;
++        if (disconnected) disconnected();
++    }
++    handleOutput(0);
++    return;
++#endif
+     uint8_t *SerialInBuffer = inBuffer.asUint8_t;
+ 
+     if (UARTwdt())
+@@ -501,6 +529,22 @@ void CRSFHandset::handleInput()
+ 
+ void CRSFHandset::handleOutput(int receivedBytes)
+ {
++#ifdef USE_UDP_HANDSET
++    uint8_t frame[CRSF_MAX_PACKET_LEN];
++    while (SerialOutFIFO.size()) {
++        SerialOutFIFO.lock();
++        const uint8_t size = SerialOutFIFO.pop();
++        if (size > sizeof(frame) || SerialOutFIFO.size() < size) {
++            SerialOutFIFO.flush();
++            SerialOutFIFO.unlock();
++            break;
++        }
++        SerialOutFIFO.popBytes(frame, size);
++        SerialOutFIFO.unlock();
++        m7UdpSend(frame, size);
++    }
++    return;
++#endif
+     static uint8_t CRSFoutBuffer[CRSF_MAX_PACKET_LEN] = {0};
+     // both static to split up larger packages
+     static uint8_t packageLengthRemaining = 0;
+diff --git a/src/lib/Handset/M7Udp.cpp b/src/lib/Handset/M7Udp.cpp
+new file mode 100644
+index 00000000..be66b5dd
+--- /dev/null
++++ b/src/lib/Handset/M7Udp.cpp
+@@ -0,0 +1,93 @@
++#include "targets.h"
++#ifdef USE_UDP_HANDSET
++#include "M7Udp.h"
++#include "M7Input.h"
++#include <ESP32_CH390.h>
++#include <WiFiUdp.h>
++#include <esp_ota_ops.h>
++#include <cstring>
++#include "logging.h"
++
++static WiFiUDP inputUdp, slotUdp;
++static m7::Input input;
++static IPAddress sender;
++static uint16_t senderPort;
++static uint32_t started;
++static bool ethernetStarted, socketsStarted, fallbackApplied;
++
++void m7SelectMeshtastic()
++{
++    const esp_partition_t *part = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, "app0");
++    const esp_partition_t *running = esp_ota_get_running_partition();
++    if (!part || part->address != 0x10000 || part->size != 0x2f0000 ||
++        !running || running->subtype != ESP_PARTITION_SUBTYPE_APP_OTA_1 ||
++        running->address != 0x400000 || running->size != 0x300000 || strcmp(running->label, "app1") != 0)
++        return;
++    esp_app_desc_t descriptor;
++    if (part && esp_ota_get_partition_description(part, &descriptor) == ESP_OK && esp_ota_set_boot_partition(part) == ESP_OK)
++        ESP.restart(); // set_boot_partition validates the entire image before selection
++}
++
++void m7UdpBegin()
++{
++    ch390_config_t config = CH390_DEFAULT_CONFIG();
++    config.spi_host = SPI3_HOST;
++    config.spi_cs_gpio = 21;
++    config.spi_sck_gpio = 47;
++    config.spi_mosi_gpio = 48;
++    config.spi_miso_gpio = 14;
++    config.int_gpio = 45;
++    config.reset_gpio = -1;
++    config.spi_clock_mhz = 20;
++    started = millis();
++    ethernetStarted = CH390.begin(config);
++    if (!ethernetStarted) ERRLN("M7 Ethernet initialization failed; RC remains disabled");
++}
++
++bool ICACHE_RAM_ATTR m7UdpRcActive(uint32_t now) { return input.active(now); }
++
++void m7UdpSend(const uint8_t *frame, size_t size)
++{
++    if (!senderPort || !socketsStarted) return;
++    inputUdp.beginPacket(sender, senderPort);
++    inputUdp.write(frame, size);
++    inputUdp.endPacket();
++}
++
++void m7UdpPoll(const std::function<void(const uint8_t *, size_t)> &handler)
++{
++    input.expire(micros());
++    if (!ethernetStarted) return;
++    if (!fallbackApplied && uint32_t(millis() - started) >= 5000 && CH390.localIP() == IPAddress(0, 0, 0, 0)) {
++        CH390.config(IPAddress(192,168,88,50), IPAddress(192,168,88,1), IPAddress(255,255,255,0));
++        fallbackApplied = true;
++    }
++    if (!socketsStarted && CH390.localIP() != IPAddress(0, 0, 0, 0)) {
++        // Retry if either bind fails, closing both to avoid partial registration.
++        socketsStarted = inputUdp.begin(5005) && slotUdp.begin(5006);
++        if (!socketsStarted) { inputUdp.stop(); slotUdp.stop(); }
++    }
++    if (!socketsStarted) return;
++    const int slotSize = slotUdp.parsePacket();
++    if (slotSize) {
++        char command[5];
++        if (slotSize == 5 && slotUdp.read(reinterpret_cast<uint8_t *>(command), 5) == 5 && memcmp(command, "SLOT0", 5) == 0)
++            m7SelectMeshtastic();
++        slotUdp.flush();
++    }
++    const int size = inputUdp.parsePacket();
++    if (size <= 0) return;
++    uint8_t data[1472];
++    if (size > int(sizeof(data))) { inputUdp.flush(); return; }
++    const IPAddress remote = inputUdp.remoteIP();
++    const uint16_t port = inputUdp.remotePort();
++    const int count = inputUdp.read(data, size);
++    if (count != size) { inputUdp.flush(); return; }
++    input.datagram(data, size, micros(), [&](const uint8_t *frame, size_t length) {
++        // Invalid datagrams cannot redirect telemetry or extend the RC watchdog.
++        sender = remote;
++        senderPort = port;
++        handler(frame, length);
++    });
++}
++#endif
+diff --git a/src/lib/Handset/M7Udp.h b/src/lib/Handset/M7Udp.h
+new file mode 100644
+index 00000000..1a60af19
+--- /dev/null
++++ b/src/lib/Handset/M7Udp.h
+@@ -0,0 +1,12 @@
++#pragma once
++#ifdef USE_UDP_HANDSET
++#include "targets.h"
++#include <stdint.h>
++#include <stddef.h>
++#include <functional>
++void m7UdpBegin();
++void m7UdpPoll(const std::function<void(const uint8_t *, size_t)> &handler);
++void m7UdpSend(const uint8_t *frame, size_t size);
++bool ICACHE_RAM_ATTR m7UdpRcActive(uint32_t now);
++void m7SelectMeshtastic();
++#endif
+diff --git a/src/lib/Handset/devHandset.cpp b/src/lib/Handset/devHandset.cpp
+index c45d8d83..41f39526 100644
+--- a/src/lib/Handset/devHandset.cpp
++++ b/src/lib/Handset/devHandset.cpp
+@@ -15,7 +15,7 @@ Handset *handset;
+ 
+ static void initialize()
+ {
+-#if defined(PLATFORM_ESP32)
++#if defined(PLATFORM_ESP32) && !defined(USE_UDP_HANDSET)
+     if (GPIO_PIN_RCSIGNAL_RX == GPIO_PIN_RCSIGNAL_TX)
+     {
+         handset = new AutoDetect();
+diff --git a/src/lib/LR1121Driver/LR1121.cpp b/src/lib/LR1121Driver/LR1121.cpp
+index e29b495d..fa7bf8e1 100644
+--- a/src/lib/LR1121Driver/LR1121.cpp
++++ b/src/lib/LR1121Driver/LR1121.cpp
+@@ -1,5 +1,7 @@
+ #include "LR1121.h"
++#if !defined(RADIO_LR1110)
+ #include "lr1121_transceiver_F30104.h"
++#endif
+ #include "LR1121_hal.h"
+ #include "logging.h"
+ 
+@@ -56,6 +58,10 @@ void LR1121Driver::End()
+ bool LR1121Driver::CheckVersion(const SX12XX_Radio_Number_t radioNumber)
+ {
+     firmware_version_t version = GetFirmwareVersion(radioNumber);
++#if defined(RADIO_LR1110)
++    // LR1110 reports type 0x01. Never enter its bootloader or modify radio flash.
++    return version.type == 0x01;
++#else
+     if (!SPIFFS.exists("/lr1121.txt") && (version.type != LR1121_FIRMWARE_TYPE || version.version != LR11XX_FIRMWARE_VERSION))
+     {
+         DBGLN("Upgrading radio #%d", radioNumber);
+@@ -88,6 +94,7 @@ bool LR1121Driver::CheckVersion(const SX12XX_Radio_Number_t radioNumber)
+     }
+     DBGLN("LR1121 #%d Ready", radioNumber);
+     return true;
++#endif
+ }
+ 
+ bool LR1121Driver::Begin(uint32_t minimumFrequency, uint32_t maximumFrequency)
+@@ -119,10 +126,16 @@ transitioning from FS mode and the other from Standby mode. This causes the tx d
+     fallBackMode = LR1121_MODE_FS;
+     hal.WriteCommand(LR11XX_RADIO_SET_RX_TX_FALLBACK_MODE_OC, FBbuf, sizeof(FBbuf), SX12XX_Radio_All);
+ 
++#if defined(RADIO_LR1110)
++    // DIO3 TCXO: 1.8V (0x02), 5ms startup (164 ticks at 32.768 kHz).
++    uint8_t tcxo[] = {0x02, 0x00, 0x00, 0xa4};
++    hal.WriteCommand(LR11XX_SYSTEM_SET_TCXO_MODE_OC, tcxo, sizeof(tcxo), SX12XX_Radio_All);
++#else
+     // 7.2.12 SetRxBoosted
+     uint8_t abuf[1] = {1};
+     hal.WriteCommand(LR11XX_RADIO_SET_RX_BOOSTED_OC, abuf, sizeof(abuf), SX12XX_Radio_All);
+     
++#endif
+     SetDioAsRfSwitch();
+     SetDioIrqParams();
+ 
+@@ -157,6 +170,12 @@ void LR1121Driver::Config(uint8_t bw, uint8_t sf, uint8_t cr, uint32_t regfreq,
+                           bool setFSKModulation, uint8_t fskSyncWord1, uint8_t fskSyncWord2,
+                           SX12XX_Radio_Number_t radioNumber)
+ {
++#if defined(RADIO_LR1110)
++    // Fail closed even if an unsupported persisted rate bypasses UI filtering.
++    if (regfreq < 863000000 || regfreq > 870000000 || setFSKModulation ||
++        sf < LR11XX_RADIO_LORA_SF7 || bw > LR11XX_RADIO_LORA_BW_500 || cr > LR11XX_RADIO_LORA_CR_4_8)
++        return;
++#endif
+     PayloadLength = _PayloadLength;
+     
+     bool isSubGHz = regfreq < 1000000000;
+@@ -303,6 +322,7 @@ void LR1121Driver::CorrectRegisterForSF6(uint8_t sf, SX12XX_Radio_Number_t radio
+     // - Set bit 23 of register at address 0xf20414 to 0.  This information is from Semecth in an email.
+     // 3.7.3 WriteRegMemMask32
+ 
++#if !defined(RADIO_LR1110)
+     if ((lr11xx_radio_lora_sf_t)sf == LR11XX_RADIO_LORA_SF6)
+     {
+         uint8_t wrbuf[12];
+@@ -323,6 +343,7 @@ void LR1121Driver::CorrectRegisterForSF6(uint8_t sf, SX12XX_Radio_Number_t radio
+         wrbuf[11] = 0x00;
+         hal.WriteCommand(LR11XX_REGMEM_WRITE_REGMEM32_MASK_OC, wrbuf, sizeof(wrbuf), radioNumber);
+     }
++#endif
+ }
+ 
+ /***
+@@ -815,6 +836,7 @@ void ICACHE_RAM_ATTR LR1121Driver::IsrCallback(SX12XX_Radio_Number_t radioNumber
+     }
+ }
+ 
++#if !defined(RADIO_LR1110)
+ struct lr1121UpdateState_s {
+     size_t expectedFilesize;
+     size_t totalSize;
+@@ -827,6 +849,7 @@ struct lr1121UpdateState_s {
+ };
+ 
+ static lr1121UpdateState_s *lr1121UpdateState;
++#endif
+ 
+ firmware_version_t LR1121Driver::GetFirmwareVersion(const SX12XX_Radio_Number_t radioNumber, const uint16_t command)
+ {
+@@ -842,6 +865,7 @@ firmware_version_t LR1121Driver::GetFirmwareVersion(const SX12XX_Radio_Number_t
+     };
+ }
+ 
++#if !defined(RADIO_LR1110)
+ int LR1121Driver::BeginUpdate(const SX12XX_Radio_Number_t radioNumber, const uint32_t expectedSize)
+ {
+     lr1121UpdateState = new lr1121UpdateState_s;
+@@ -972,3 +996,5 @@ int LR1121Driver::EndUpdate()
+     lr1121UpdateState = nullptr;
+     return retCode;
+ }
++
++#endif // !RADIO_LR1110: no radio firmware update implementation
+diff --git a/src/lib/LR1121Driver/LR1121.h b/src/lib/LR1121Driver/LR1121.h
+index 3335af04..820d6fc7 100644
+--- a/src/lib/LR1121Driver/LR1121.h
++++ b/src/lib/LR1121Driver/LR1121.h
+@@ -51,9 +51,11 @@ public:
+ 
+     // Firmware update methods
+     firmware_version_t GetFirmwareVersion(SX12XX_Radio_Number_t radioNumber, uint16_t command = LR11XX_SYSTEM_GET_VERSION_OC);
++#if !defined(RADIO_LR1110)
+     int BeginUpdate(SX12XX_Radio_Number_t radioNumber, uint32_t expectedSize);
+     int WriteUpdateBytes(const uint8_t *bytes, uint32_t size);
+     int EndUpdate();
++#endif
+ 
+ private:
+     // constant used for no power change pending
+diff --git a/src/lib/LUA/tx_devLUA.cpp b/src/lib/LUA/tx_devLUA.cpp
+index e967c3ba..4d98be95 100644
+--- a/src/lib/LUA/tx_devLUA.cpp
++++ b/src/lib/LUA/tx_devLUA.cpp
+@@ -6,6 +6,11 @@
+ #include "OTA.h"
+ #include "FHSS.h"
+ #include "helpers.h"
++#ifdef M7_DUAL_BOOT
++#include "M7Udp.h"
++#include "deferred.h"
++static struct luaItem_command luaFirmwareSlot = { {"FW Slot -> Meshtastic", CRSF_COMMAND}, lcsIdle, STR_EMPTYSPACE };
++#endif
+ 
+ #define STR_LUA_ALLAUX         "AUX1;AUX2;AUX3;AUX4;AUX5;AUX6;AUX7;AUX8;AUX9;AUX10"
+ 
+@@ -460,6 +465,13 @@ static void luahandSimpleSendCmd(struct luaPropertiesCommon *item, uint8_t arg)
+   if (arg < lcsCancel)
+   {
+     lastLcsPoll = millis();
++#ifdef M7_DUAL_BOOT
++    if ((void *)item == (void *)&luaFirmwareSlot)
++    {
++      deferExecutionMillis(100, m7SelectMeshtastic);
++    }
++    else
++#endif
+     if ((void *)item == (void *)&luaBind)
+     {
+       msg = "Binding...";
+@@ -858,6 +870,9 @@ static void registerLuaParameters()
+ 
+   if (HAS_RADIO) {
+     registerLUAParameter(&luaBind, &luahandSimpleSendCmd);
++#ifdef M7_DUAL_BOOT
++    registerLUAParameter(&luaFirmwareSlot, &luahandSimpleSendCmd);
++#endif
+   }
+ 
+   registerLUAParameter(&luaInfo);
+diff --git a/src/lib/OPTIONS/hardware.cpp b/src/lib/OPTIONS/hardware.cpp
+index a32e5456..55f7ea53 100644
+--- a/src/lib/OPTIONS/hardware.cpp
++++ b/src/lib/OPTIONS/hardware.cpp
+@@ -226,6 +226,13 @@ bool hardware_init(EspFlashStream &strmFlash)
+     hardware_ClearAllFields();
+     builtinHardwareConfig.clear();
+ 
++#ifdef M7_DUAL_BOOT
++    JsonDocument fixedHardware;
++    deserializeJson(fixedHardware, R"m7({"serial_rx":-1,"serial_tx":-1,"radio_sck":11,"radio_miso":9,"radio_mosi":10,"radio_nss":12,"radio_rst":39,"radio_busy":13,"radio_dio1":38,"radio_dcdc":true,"radio_rfsw_ctrl":[3,0,1,3,2,0,0,0],"power_min":0,"power_high":3,"power_max":3,"power_default":1,"power_values":[10,14,17,20],"led_red":3,"led_red_invert":true})m7");
++    serializeJson(fixedHardware, builtinHardwareConfig);
++    hardware_LoadFieldsFromDoc(fixedHardware);
++    return true;
++#endif
+     Stream *strmSrc;
+     JsonDocument doc;
+     File file = SPIFFS.open("/hardware.json", "r");
+diff --git a/src/lib/OPTIONS/options.cpp b/src/lib/OPTIONS/options.cpp
+index 56b0e34f..73a621e6 100644
+--- a/src/lib/OPTIONS/options.cpp
++++ b/src/lib/OPTIONS/options.cpp
+@@ -407,7 +407,11 @@ bool options_init()
+ 
+     uint32_t baseAddr = 0;
+ #if defined(PLATFORM_ESP32)
++#if defined(M7_DUAL_BOOT)
++    SPIFFS.begin(true, "/spiffs", 10, "elrsfs");
++#else
+     SPIFFS.begin(true);
++#endif
+     const esp_partition_t *runningPart = esp_ota_get_running_partition();
+     if (runningPart)
+     {
+diff --git a/src/lib/POWERMGNT/POWERMGNT.cpp b/src/lib/POWERMGNT/POWERMGNT.cpp
+index 36f78007..c5ecd94d 100644
+--- a/src/lib/POWERMGNT/POWERMGNT.cpp
++++ b/src/lib/POWERMGNT/POWERMGNT.cpp
+@@ -195,11 +195,13 @@ void POWERMGNT::LoadCalibration()
+ #if defined(PLATFORM_ESP32)
+     // Initialize NVS
+     esp_err_t err = nvs_flash_init();
++#if !defined(M7_DUAL_BOOT)
+     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND)
+     {
+         ESP_ERROR_CHECK(nvs_flash_erase());
+         err = nvs_flash_init();
+     }
++#endif
+     ESP_ERROR_CHECK( err );
+     ESP_ERROR_CHECK(nvs_open("PWRCALI", NVS_READWRITE, &handle));
+ 
+diff --git a/src/lib/WIFI/devWIFI.cpp b/src/lib/WIFI/devWIFI.cpp
+index efb54fca..e962842a 100644
+--- a/src/lib/WIFI/devWIFI.cpp
++++ b/src/lib/WIFI/devWIFI.cpp
+@@ -47,7 +47,7 @@
+ 
+ #include "config.h"
+ 
+-#if defined(RADIO_LR1121)
++#if defined(RADIO_LR1121) && !defined(RADIO_LR1110)
+ #include "lr1121.h"
+ #endif
+ 
+@@ -160,7 +160,7 @@ static struct {
+   {"/hardware.js", "text/javascript", (uint8_t *)HARDWARE_JS, sizeof(HARDWARE_JS)},
+   {"/cw.html", "text/html", (uint8_t *)CW_HTML, sizeof(CW_HTML)},
+   {"/cw.js", "text/javascript", (uint8_t *)CW_JS, sizeof(CW_JS)},
+-#if defined(RADIO_LR1121)
++#if defined(RADIO_LR1121) && !defined(RADIO_LR1110)
+   {"/lr1121.html", "text/html", (uint8_t *)LR1121_HTML, sizeof(LR1121_HTML)},
+   {"/lr1121.js", "text/javascript", (uint8_t *)LR1121_JS, sizeof(LR1121_JS)},
+ #endif
+@@ -572,7 +572,7 @@ static void WebUpdateGetTarget(AsyncWebServerRequest *request)
+   json["radio-type"] = "SX127X";
+   json["has-sub-ghz"] = true;
+ #endif
+-#if defined(RADIO_LR1121)
++#if defined(RADIO_LR1121) && !defined(RADIO_LR1110)
+   json["radio-type"] = "LR1121";
+   json["has-sub-ghz"] = true;
+ #endif
+@@ -876,7 +876,7 @@ static void HandleContinuousWave(AsyncWebServerRequest *request) {
+   if (request->hasArg("radio")) {
+     SX12XX_Radio_Number_t radio = request->arg("radio").toInt() == 1 ? SX12XX_Radio_1 : SX12XX_Radio_2;
+ 
+-#if defined(RADIO_LR1121)
++#if defined(RADIO_LR1121) && !defined(RADIO_LR1110)
+     bool setSubGHz = false;
+     setSubGHz = request->arg("subGHz").toInt() == 1;
+ #endif
+@@ -892,7 +892,7 @@ static void HandleContinuousWave(AsyncWebServerRequest *request) {
+     POWERMGNT::init();
+     POWERMGNT::setPower(POWERMGNT::getMinPower());
+ 
+-#if defined(RADIO_LR1121)
++#if defined(RADIO_LR1121) && !defined(RADIO_LR1110)
+     Radio.startCWTest(setSubGHz ? FHSSconfig->freq_center : FHSSconfigDualBand->freq_center, radio);
+ #else
+     Radio.startCWTest(FHSSconfig->freq_center, radio);
+@@ -903,7 +903,7 @@ static void HandleContinuousWave(AsyncWebServerRequest *request) {
+   } else {
+     int radios = (GPIO_PIN_NSS_2 == UNDEF_PIN) ? 1 : 2;
+     request->send(200, "application/json", String("{\"radios\": ") + radios + ", \"center\": "+ FHSSconfig->freq_center +
+-#if defined(RADIO_LR1121)
++#if defined(RADIO_LR1121) && !defined(RADIO_LR1110)
+             ", \"center2\": "+ FHSSconfigDualBand->freq_center +
+ #endif
+             "}");
+@@ -1079,13 +1079,17 @@ static void startServices()
+   server.on("/target", WebUpdateGetTarget);
+   server.on("/firmware.bin", WebUpdateGetFirmware);
+ 
++#if !defined(M7_DUAL_BOOT)
+   server.on("/update", HTTP_POST, WebUploadResponseHandler, WebUploadDataHandler);
+   server.on("/update", HTTP_OPTIONS, corsPreflightResponse);
+   server.on("/forceupdate", WebUploadForceUpdateHandler);
+   server.on("/forceupdate", HTTP_OPTIONS, corsPreflightResponse);
++#endif
++#if !defined(M7_DUAL_BOOT)
+   server.on("/cw.html", WebUpdateSendContent);
+   server.on("/cw.js", WebUpdateSendContent);
+   server.on("/cw", HandleContinuousWave);
++#endif
+ 
+   DefaultHeaders::Instance().addHeader("Access-Control-Allow-Origin", "*");
+   DefaultHeaders::Instance().addHeader("Access-Control-Max-Age", "600");
+@@ -1094,7 +1098,9 @@ static void startServices()
+ 
+   server.on("/hardware.html", WebUpdateSendContent);
+   server.on("/hardware.js", WebUpdateSendContent);
++#if !defined(M7_DUAL_BOOT)
+   server.on("/hardware.json", getFile).onBody(putFile);
++#endif
+   server.on("/options.json", HTTP_GET, getFile);
+   server.on("/reboot", HandleReboot);
+   server.on("/reset", HandleReset);
+@@ -1109,7 +1115,7 @@ static void startServices()
+     server.addHandler(new AsyncCallbackJsonWebHandler("/import", ImportConfiguration, 32768U));
+   #endif
+ 
+-  #if defined(RADIO_LR1121)
++  #if defined(RADIO_LR1121) && !defined(RADIO_LR1110)
+     server.on("/lr1121.html", WebUpdateSendContent);
+     server.on("/lr1121.js", WebUpdateSendContent);
+     server.on("/lr1121", HTTP_OPTIONS, corsPreflightResponse);
+@@ -1250,7 +1256,12 @@ void HandleMSP2WIFI()
+ static int start()
+ {
+   ipAddress.fromString(wifi_ap_address);
++#ifdef M7_DUAL_BOOT
++  // Ethernet remains available while waiting for the first RC datagram.
++  return DURATION_NEVER;
++#else
+   return firmwareOptions.wifi_auto_on_interval;
++#endif
+ }
+ 
+ static int event()
+@@ -1294,7 +1305,7 @@ static int timeout()
+ #endif
+   }
+ 
+-  #if defined(TARGET_TX)
++  #if defined(TARGET_TX) && !defined(M7_DUAL_BOOT)
+   // if webupdate was requested before or .wifi_auto_on_interval has elapsed but uart is not detected
+   // start webupdate, there might be wrong configuration flashed.
+   if(firmwareOptions.wifi_auto_on_interval != -1 && webserverPreventAutoStart == false && connectionState < wifiUpdate && !wifiStarted){
+diff --git a/src/lib/WIFI/lr1121.cpp b/src/lib/WIFI/lr1121.cpp
+index 225d4f30..ca7ca580 100644
+--- a/src/lib/WIFI/lr1121.cpp
++++ b/src/lib/WIFI/lr1121.cpp
+@@ -1,6 +1,6 @@
+ #include "targets.h"
+ 
+-#if (defined(PLATFORM_ESP8266) || defined(PLATFORM_ESP32)) && defined(RADIO_LR1121)
++#if (defined(PLATFORM_ESP8266) || defined(PLATFORM_ESP32)) && defined(RADIO_LR1121) && !defined(RADIO_LR1110)
+ 
+ #include "ArduinoJson.h"
+ #include "AsyncJson.h"
+diff --git a/src/src/common.cpp b/src/src/common.cpp
+index 35e6df6b..db4f5362 100644
+--- a/src/src/common.cpp
++++ b/src/src/common.cpp
+@@ -117,6 +117,9 @@ expresslrs_rf_pref_params_s *get_elrs_RFperfParams(uint8_t index)
+ 
+ uint8_t get_elrs_HandsetRate_max(uint8_t rateIndex, uint32_t minInterval)
+ {
++#if defined(RADIO_LR1110)
++    if (!isSupportedRFRate(rateIndex)) rateIndex = 3;
++#endif
+     while (rateIndex < RATE_MAX)
+     {
+         expresslrs_mod_settings_s const * const ModParams = &ExpressLRS_AirRateConfig[rateIndex];
+@@ -212,6 +215,10 @@ bool ICACHE_RAM_ATTR isDualRadio()
+ #if defined(RADIO_LR1121)
+ bool isSupportedRFRate(uint8_t index)
+ {
++#if defined(RADIO_LR1110)
++    // Only LoRa SF7/SF8 sub-GHz rates use the audited LR1110 command subset.
++    return index == 2 || index == 3;
++#endif
+     expresslrs_mod_settings_s *const ModParams = get_elrs_airRateConfig(index);
+ 
+     // Dual Band modes not supported for hardware with only a single LR1121
+diff --git a/src/src/tx_main.cpp b/src/src/tx_main.cpp
+index fc95a716..9d4ddce1 100644
+--- a/src/src/tx_main.cpp
++++ b/src/src/tx_main.cpp
+@@ -1,6 +1,9 @@
+ #include "rxtx_common.h"
+ 
+ #include "CRSFHandset.h"
++#ifdef USE_UDP_HANDSET
++#include "M7Udp.h"
++#endif
+ #include "dynpower.h"
+ #include "lua.h"
+ #include "msp.h"
+@@ -370,6 +373,9 @@ uint8_t adjustPacketRateForBaud(uint8_t rateIndex)
+ 
+ void SetRFLinkRate(uint8_t index) // Set speed of RF link
+ {
++#if defined(RADIO_LR1110)
++  if (!isSupportedRFRate(index)) index = 3; // safe 50Hz for old persisted configs
++#endif
+   expresslrs_mod_settings_s *const ModParams = get_elrs_airRateConfig(index);
+   expresslrs_rf_pref_params_s *const RFperf = get_elrs_RFperfParams(index);
+   // Binding always uses invertIQ
+@@ -488,6 +494,10 @@ void injectBackpackPanTiltRollData(uint32_t const now)
+ 
+ void ICACHE_RAM_ATTR SendRCdataToRF()
+ {
++#ifdef USE_UDP_HANDSET
++  // No bench/free-run exception, including before the very first RC packet.
++  if (!m7UdpRcActive(micros())) return;
++#endif
+   // Do not send a stale channels packet to the RX if one has not been received from the handset
+   // *Do* send data if a packet has never been received from handset and the timer is running
+   // this is the case when bench testing and TXing without a handset
+diff --git a/src/targets/unified.ini b/src/targets/unified.ini
+index 41910147..1e301abb 100644
+--- a/src/targets/unified.ini
++++ b/src/targets/unified.ini
+@@ -410,3 +410,29 @@ extends = env:Unified_ESP32C3_LR1121_RX_via_UART
+ 
+ [env:Unified_ESP32C3_LR1121_RX_via_WIFI]
+ extends = env:Unified_ESP32C3_LR1121_RX_via_UART
++
++# ThinkNode M7 LR1110: fixed hardware, EU868 and Ethernet handset only.
++[env:Unified_ESP32S3_LR1121_TX_M7_via_UART]
++extends = env:Unified_ESP32S3_LR1121_TX_via_UART
++extra_scripts =
++    ${env_common_esp32.extra_scripts}
++    pre:m7_guard_nvs.py
++board_build.partitions = m7_dual.csv
++board_upload.flash_size = 8MB
++board_build.flash_mode = qio
++board_build.arduino.memory_type = qio_opi
++build_flags =
++    ${env_common_esp32.build_flags}
++    ${radio_LR1121.build_flags}
++    ${common_env_data.build_flags_tx}
++    -include target/Unified_ESP32_TX.h
++    -D PLATFORM_ESP32_S3=1
++    -D ARDUINO_USB_CDC_ON_BOOT=0
++    -D RADIO_LR1110=1
++    -D USE_UDP_HANDSET=1
++    -D M7_DUAL_BOOT=1
++    -D Regulatory_Domain_EU_868
++    -O2
++lib_deps =
++    ${env:Unified_ESP32S3_LR1121_TX_via_UART.lib_deps}
++    https://github.com/meshtastic/ESP32-CH390/archive/v1.1.0.zip

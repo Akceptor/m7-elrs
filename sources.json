@@ -1,0 +1,18 @@
+{
+  "expresslrs": {
+    "url": "git@github.com:Akceptor/ElrsDual.git",
+    "local": "ElrsDual",
+    "revision": "288efe1acf223e479f81349d68dda5505135301a",
+    "environment": "Unified_ESP32S3_LR1121_TX_M7_via_UART",
+    "project": "src",
+    "partitions": "src/m7_dual.csv"
+  },
+  "meshtastic": {
+    "url": "git@github.com:Akceptor/meshtastic_firmware.git",
+    "local": "meshtastic_firmware",
+    "revision": "1b6fd3a06cf8c28494792a61dbfa3e32ce746cde",
+    "environment": "thinknode_m7",
+    "project": ".",
+    "partitions": "partition-table-8MB-elrs.csv"
+  }
+}

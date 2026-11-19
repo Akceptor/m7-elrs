@@ -1,6 +1,6 @@
 # ThinkNode M7 ExpressLRS and Meshtastic dual boot
 
-Proposed design, 2026-11-19. Awaiting owner review.
+Design approved by the owner on 2026-11-19.
 
 ## Deliverable and repository
 
