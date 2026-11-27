@@ -69,6 +69,23 @@ ExpressLRS enters Wi-Fi configuration mode after 60 seconds if it has never dete
 
 Initial radio modes are **EU868 100 Hz / 50 Hz LoRa (SF7 / SF8)**. Faster SF5/SF6 modes, GFSK, 2.4 GHz and dual-band modes are excluded. LR1110 firmware writes and the LR1121 firmware image are compiled out. The nominal power table is 10/14/17/20 dBm with a 14 dBm default; actual RF output and receiver compatibility require measurement and hardware testing.
 
+## Desktop joystick app
+
+Connect a USB or Bluetooth joystick to the computer. On Windows, double-click `tools/run_m7_joystick.cmd`. To set up and launch the app from a terminal, use a Python installation that includes Tk.
+
+```sh
+python -m pip install pygame==2.6.1
+python tools/m7_joystick.py
+```
+
+Select the joystick and check the live values. Each of the 16 CRSF channels can use an axis or a button, with an optional inversion. The first four default to roll, pitch, throttle, and yaw in that order. Buttons default to channels 5–16. Confirm that order against the receiver's channel mapping before sending. A button sends the low value when released and the high value when pressed.
+
+With the M7 in ExpressLRS mode, lower throttle and select **Start sending**. On a direct Ethernet link, the default target is `192.168.88.50` on UDP port 5005. If the hotspot has already started, reboot the M7 and begin sending within 60 seconds. **Stop**, **Esc**, window close, and detected joystick disconnection stop the stream.
+
+## Desktop ExpressLRS menu viewer
+
+On Windows, double-click `tools/run_m7_elrs_menu.cmd`. You can also run `python tools/m7_elrs_menu.py` with a Python installation that includes Tk. Keep the M7 in ExpressLRS radio mode, stop the joystick stream, and select **Read menu**. The viewer shows the transmitter's menu and current values over UDP port 5005. Menu commands are displayed for reference.
+
 ## Switch applications
 
 - Three quick power cycles select the other valid application. The first two counted boots pause for about two seconds; interrupt power during that window. A settled boot clears the count. EN/reset is expected to report a counted reset on S3 but requires hardware confirmation. Software, USB/JTAG and watchdog resets do not count.
