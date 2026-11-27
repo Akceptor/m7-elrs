@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import sys
+import threading
 
 from m7 import FLASH_SIZE
 
@@ -45,6 +46,7 @@ def main():
     if output.stat().st_size not in range(0, FLASH_SIZE + 1, CHUNK_SIZE):
         parser.exit(1, "The partial backup does not end at a verified chunk boundary.\n")
     read_flash = ESPLoader.read_flash
+    chunk_timeout = CHUNK_SIZE * 20 / args.baud + 15
 
     def read_in_chunks(loader, offset, length, progress_fn=None):
         if sys.platform == "win32":
@@ -53,7 +55,13 @@ def main():
         try:
             with output.open("ab") as partial:
                 for position in range(partial.tell(), length, CHUNK_SIZE):
-                    data = read_flash(loader, offset + position, CHUNK_SIZE)
+                    watchdog = threading.Timer(chunk_timeout, loader._port.cancel_read)
+                    watchdog.start()
+                    try:
+                        data = read_flash(loader, offset + position, CHUNK_SIZE)
+                    finally:
+                        watchdog.cancel()
+                        watchdog.join()
                     partial.write(data)
                     partial.flush()
                     print(f"{partial.tell() * 100 // length}% of flash verified", flush=True)
