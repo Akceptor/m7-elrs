@@ -49,7 +49,7 @@ The Arduino pre-script guards the framework's automatic NVS erase recovery for M
 
 Packaging requires three recorded successful builds, unchanged artifacts and recipes, matching compiled partition tables, ESP32-S3 image checksums/hashes, and images that fit their slots. It checks the ELRS ELF symbol table for radio updater functions and the LR1121 firmware payload. Only then does it produce `dist/` with four flash images and a provenance/hash manifest. No command in `tools/m7.py` uploads firmware.
 
-Ignored ELRS `super_defines.txt` overrides are rejected. Make reviewed configuration changes in the tracked patches instead. Meshtastic's stock combined factory-image generation is disabled; use only the validated `dist/` package with the custom bootloader.
+Ignored ELRS `super_defines.txt` overrides are rejected. Make reviewed configuration changes in the tracked patches instead. Meshtastic's stock combined factory-image generation is disabled. Use the validated package from `dist/` or `prebuilt/` with the custom bootloader.
 
 ## Ethernet handset
 
@@ -82,6 +82,19 @@ Selection validates the shared layout and target image before changing OTA metad
 Do not install from this project until the builds and packaging checks succeed and the board's current layout is confirmed. **Never flash a stock ELRS LR1121 image to this LR1110 board:** its updater can erase the radio firmware. Do not use `pio run -t upload`; its default application and OTA-data offsets are unsuitable for this layout.
 
 The following commands are reference instructions, not an executed installation. Use your actual serial port and an esptool 4.x environment. Close serial monitors first. Store backups in the ignored `backups/` directory; they contain private keys and network configuration.
+
+Use `tools/flash_m7.py` to validate the committed `prebuilt/` package, save a full 8 MB flash backup, and install all four images over USB at up to 115,200 baud. The script checks the board's NVS, OTA data, and Meshtastic filesystem offsets and sizes against the package before writing. Replace `COM5` with the board's serial port. Use `--first-install` when initializing the ELRS filesystem and boot counter. Omit it when reflashing an existing dual-boot installation. Pass `--package dist` to use a locally rebuilt package.
+
+```sh
+python -m pip install "esptool>=4,<5"
+python tools/flash_m7.py --port COM5 --backup-only
+python tools/flash_m7.py --port COM5 --first-install --dry-run
+python tools/flash_m7.py --port COM5 --first-install
+```
+
+Use `--backup-only` for a standalone backup of the board's current flash.
+
+The manual commands below perform the same flash operations and show how to export the Meshtastic configuration separately.
 
 ```sh
 mkdir -p backups

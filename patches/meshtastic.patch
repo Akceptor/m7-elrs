@@ -120,10 +120,10 @@ index 20a3c59cc..4ea877373 100644
  
  } // namespace MeshtasticOTA
 diff --git a/variants/esp32s3/ELECROW-ThinkNode-M7/platformio.ini b/variants/esp32s3/ELECROW-ThinkNode-M7/platformio.ini
-index 565a9dca2..c12aa07cb 100644
+index 565a9dca2..61b662ce2 100644
 --- a/variants/esp32s3/ELECROW-ThinkNode-M7/platformio.ini
 +++ b/variants/esp32s3/ELECROW-ThinkNode-M7/platformio.ini
-@@ -1,10 +1,16 @@
+@@ -1,10 +1,20 @@
  [env:thinknode_m7]
  extends = esp32s3_base
  board = ThinkNode-M7
@@ -132,6 +132,10 @@ index 565a9dca2..c12aa07cb 100644
 +extra_scripts =
 +  ${esp32s3_base.extra_scripts}
 +  pre:m7_guard_nvs.py
++# Avoid the toolchain's Windows LTO linker failure on this target.
++build_unflags =
++  ${esp32s3_base.build_unflags}
++  -flto
  
  build_flags = 
    ${esp32s3_base.build_flags}

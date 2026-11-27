@@ -74,7 +74,7 @@ def validate_image(data, maximum):
             raise ValueError("invalid image SHA-256")
 
 
-def validate_partition_binary(data, expected):
+def read_partition_binary(data):
     records = {}
     for offset in range(0, len(data) - 31, 32):
         record = data[offset:offset + 32]
@@ -91,6 +91,11 @@ def validate_partition_binary(data, expected):
         if name in records:
             raise ValueError("duplicate binary partition")
         records[name] = (kind, subtype, start, size)
+    return records
+
+
+def validate_partition_binary(data, expected):
+    records = read_partition_binary(data)
     types = {"app": 0, "data": 1}
     subtypes = {"nvs": 2, "ota": 0, "spiffs": 0x82, "ota_0": 0x10, "ota_1": 0x11}
     wanted = {}
@@ -167,7 +172,10 @@ def prepare(local_root=None):
         if not path.exists():
             local = Path(local_root) / config["local"] if local_root else None
             origin = local.resolve() if local and local.is_dir() else config["url"]
-            run(["git", "clone", "--no-hardlinks", origin, path])
+            run(["git", "clone", "--config", "core.autocrlf=false", "--no-hardlinks", origin, path])
+            # Meshtastic derives its repository metadata from the last two URL path components.
+            upstream = config["url"].replace("git@github.com:", "ssh://git@github.com/")
+            run(["git", "remote", "set-url", "origin", upstream], cwd=path)
             run(["git", "switch", "--detach", config["revision"]], cwd=path)
         if run(["git", "rev-parse", "HEAD"], cwd=path, capture=True).strip() != config["revision"]:
             raise ValueError(f"{name}: existing checkout is at wrong revision")
@@ -307,7 +315,8 @@ def package():
     validate_image(boot, 0x8000)
     if boot[2] != 2 or boot[3] != 0x3f:
         raise ValueError("bootloader must use DIO/80 MHz/8 MB")
-    nm = list((ROOT / "build/platformio/packages").glob("**/xtensa-esp32s3-elf-nm"))
+    nm_name = "xtensa-esp32s3-elf-nm.exe" if os.name == "nt" else "xtensa-esp32s3-elf-nm"
+    nm = list((ROOT / "build/platformio/packages").glob(f"**/{nm_name}"))
     if not nm:
         raise ValueError("ESP32-S3 nm tool missing; cannot verify radio updater absence")
     validate_symbols(run([nm[0], "-C", artifacts["elrs"][2]], capture=True))
