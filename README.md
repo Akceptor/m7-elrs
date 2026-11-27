@@ -65,7 +65,7 @@ The length byte counts type, payload and CRC. RC frame type `0x16` contains 16 p
 
 No RC frame for **500 ms** stops RF packet transmission, allowing the receiver's own failsafe to engage. Before the first valid RC frame, RF transmission is also blocked. This transport has no authentication: use an isolated network or direct cable.
 
-Automatic Wi-Fi fallback is disabled on M7 so idle startup cannot switch away from Ethernet operation. Explicit Wi-Fi mode selection remains available for configuration, with firmware and radio upload endpoints disabled.
+ExpressLRS enters Wi-Fi configuration mode after 60 seconds if it has never detected a CRSF handset since boot. A handset detected during startup suppresses the fallback until the next reboot. Wi-Fi mode joins a configured home network or opens its configuration hotspot. Firmware and radio upload endpoints are disabled.
 
 Initial radio modes are **EU868 100 Hz / 50 Hz LoRa (SF7 / SF8)**. Faster SF5/SF6 modes, GFSK, 2.4 GHz and dual-band modes are excluded. LR1110 firmware writes and the LR1121 firmware image are compiled out. The nominal power table is 10/14/17/20 dBm with a 14 dBm default; actual RF output and receiver compatibility require measurement and hardware testing.
 
