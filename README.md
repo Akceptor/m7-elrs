@@ -63,7 +63,7 @@ Ethernet starts with DHCP and falls back to `192.168.88.50/24`, gateway `192.168
 
 The length byte counts type, payload and CRC. RC frame type `0x16` contains 16 packed 11-bit channels (22 payload bytes, 26 total frame bytes). A typical computer sender transmits valid RC frames at 50–250 Hz. Telemetry and Lua replies return to the source address/port of the last accepted frame. Malformed frames cannot refresh the input watchdog or redirect replies. Unsupported extended frames may be ignored by the standard CRSF handler.
 
-No RC frame for **500 ms** stops RF packet transmission, allowing the receiver's own failsafe to engage. Before the first valid RC frame, RF transmission is also blocked. This transport has no authentication: use an isolated network or direct cable.
+No RC frame for **500 ms** stops RF packet transmission, allowing the receiver's own failsafe to engage. Before the first valid RC frame, normal RF transmission is also blocked. Explicit binding mode can transmit without RC input. This transport has no authentication: use an isolated network or direct cable.
 
 Automatic Wi-Fi fallback is disabled on M7 so idle startup cannot switch away from Ethernet operation. Explicit Wi-Fi mode selection remains available for configuration, with firmware and radio upload endpoints disabled.
 

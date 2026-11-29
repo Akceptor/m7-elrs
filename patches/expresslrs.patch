@@ -637,8 +637,8 @@ index fc95a716..9d4ddce1 100644
  void ICACHE_RAM_ATTR SendRCdataToRF()
  {
 +#ifdef USE_UDP_HANDSET
-+  // No bench/free-run exception, including before the very first RC packet.
-+  if (!m7UdpRcActive(micros())) return;
++  // Binding must transmit before RC input; normal operation requires fresh RC.
++  if (!InBindingMode && !m7UdpRcActive(micros())) return;
 +#endif
    // Do not send a stale channels packet to the RX if one has not been received from the handset
    // *Do* send data if a packet has never been received from handset and the timer is running

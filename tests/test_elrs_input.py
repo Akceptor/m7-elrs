@@ -7,6 +7,10 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 class ElrsInputTests(unittest.TestCase):
+    def test_binding_bypasses_rc_gate(self):
+        patch = (ROOT / "patches/expresslrs.patch").read_text()
+        self.assertIn("if (!InBindingMode && !m7UdpRcActive(micros())) return;", patch)
+
     def test_crsf_parser_and_watchdog(self):
         include = ROOT / 'overlays/expresslrs/src/lib/Handset'
         self.assertTrue((include / 'M7Input.h').is_file(), 'Canonical M7Input.h overlay is missing')
