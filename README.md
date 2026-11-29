@@ -49,7 +49,7 @@ The Arduino pre-script guards the framework's automatic NVS erase recovery for M
 
 Packaging requires three recorded successful builds, unchanged artifacts and recipes, matching compiled partition tables, ESP32-S3 image checksums/hashes, and images that fit their slots. It checks the ELRS ELF symbol table for radio updater functions and the LR1121 firmware payload. Only then does it produce `dist/` with four flash images and a provenance/hash manifest. No command in `tools/m7.py` uploads firmware.
 
-Ignored ELRS `super_defines.txt` overrides are rejected. Make reviewed configuration changes in the tracked patches instead. Meshtastic's stock combined factory-image generation is disabled; use only the validated `dist/` package with the custom bootloader.
+Ignored ELRS `super_defines.txt` overrides are rejected. Make reviewed configuration changes in the tracked patches instead. Meshtastic's stock combined factory-image generation is disabled. Use the validated package from `dist/` or `prebuilt/` with the custom bootloader.
 
 ## Ethernet handset
 
@@ -65,9 +65,26 @@ The length byte counts type, payload and CRC. RC frame type `0x16` contains 16 p
 
 No RC frame for **500 ms** stops RF packet transmission, allowing the receiver's own failsafe to engage. Before the first valid RC frame, normal RF transmission is also blocked. Explicit binding mode can transmit without RC input. This transport has no authentication: use an isolated network or direct cable.
 
-Automatic Wi-Fi fallback is disabled on M7 so idle startup cannot switch away from Ethernet operation. Explicit Wi-Fi mode selection remains available for configuration, with firmware and radio upload endpoints disabled.
+ExpressLRS enters Wi-Fi configuration mode after 60 seconds if it has never detected a CRSF handset since boot. A handset detected during startup suppresses the fallback until the next reboot. Wi-Fi mode joins a configured home network or opens its configuration hotspot. Firmware and radio upload endpoints are disabled.
 
 Initial radio modes are **EU868 100 Hz / 50 Hz LoRa (SF7 / SF8)**. Faster SF5/SF6 modes, GFSK, 2.4 GHz and dual-band modes are excluded. LR1110 firmware writes and the LR1121 firmware image are compiled out. The nominal power table is 10/14/17/20 dBm with a 14 dBm default; actual RF output and receiver compatibility require measurement and hardware testing.
+
+## Desktop joystick app
+
+Connect a USB or Bluetooth joystick to the computer. On Windows, double-click `tools/run_m7_joystick.cmd`. To set up and launch the app from a terminal, use a Python installation that includes Tk.
+
+```sh
+python -m pip install pygame==2.6.1
+python tools/m7_joystick.py
+```
+
+Select the joystick and check the live values. Each of the 16 CRSF channels can use an axis or a button, with an optional inversion. The first four default to roll, pitch, throttle, and yaw in that order. Buttons default to channels 5–16. Confirm that order against the receiver's channel mapping before sending. A button sends the low value when released and the high value when pressed.
+
+With the M7 in ExpressLRS mode, lower throttle and select **Start sending**. On a direct Ethernet link, the default target is `192.168.88.50` on UDP port 5005. If the hotspot has already started, reboot the M7 and begin sending within 60 seconds. **Stop**, **Esc**, window close, and detected joystick disconnection stop the stream.
+
+## Desktop ExpressLRS menu viewer
+
+On Windows, double-click `tools/run_m7_elrs_menu.cmd`. You can also run `python tools/m7_elrs_menu.py` with a Python installation that includes Tk. Keep the M7 in ExpressLRS radio mode, stop the joystick stream, and select **Read menu**. The viewer shows the transmitter's menu and current values over UDP port 5005. Menu commands are displayed for reference.
 
 ## Switch applications
 
@@ -82,6 +99,19 @@ Selection validates the shared layout and target image before changing OTA metad
 Do not install from this project until the builds and packaging checks succeed and the board's current layout is confirmed. **Never flash a stock ELRS LR1121 image to this LR1110 board:** its updater can erase the radio firmware. Do not use `pio run -t upload`; its default application and OTA-data offsets are unsuitable for this layout.
 
 The following commands are reference instructions, not an executed installation. Use your actual serial port and an esptool 4.x environment. Close serial monitors first. Store backups in the ignored `backups/` directory; they contain private keys and network configuration.
+
+Use `tools/flash_m7.py` to validate the committed `prebuilt/` package, save a full 8 MB flash backup, and install all four images over USB at up to 115,200 baud. The script checks the board's NVS, OTA data, and Meshtastic filesystem offsets and sizes against the package before writing. Replace `COM5` with the board's serial port. Use `--first-install` when initializing the ELRS filesystem and boot counter. Omit it when reflashing an existing dual-boot installation. Pass `--package dist` to use a locally rebuilt package.
+
+```sh
+python -m pip install "esptool>=4,<5"
+python tools/flash_m7.py --port COM5 --backup-only
+python tools/flash_m7.py --port COM5 --first-install --dry-run
+python tools/flash_m7.py --port COM5 --first-install
+```
+
+Use `--backup-only` for a standalone backup of the board's current flash.
+
+The manual commands below perform the same flash operations and show how to export the Meshtastic configuration separately.
 
 ```sh
 mkdir -p backups

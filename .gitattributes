@@ -1,2 +1,2 @@
 # Unified diff context preserves upstream whitespace verbatim.
-patches/*.patch -whitespace
+patches/*.patch -whitespace text eol=lf
