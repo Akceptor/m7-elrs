@@ -82,6 +82,8 @@ Select the joystick and check the live values. Each of the 16 CRSF channels can 
 
 To assign an input, select **Learn** beside the channel and move an axis or press a button. Press **Esc** to cancel. Mapping is available while sending is stopped.
 
+The tool automatically saves channel mappings and inversion settings by joystick profile. On Windows it uses `%APPDATA%\M7 Joystick\mappings.json` and restores the profile when you select the joystick again.
+
 With the M7 in ExpressLRS mode, lower throttle and select **Start sending**. On a direct Ethernet link, the default target is `192.168.88.50` on UDP port 5005. If the hotspot has already started, reboot the M7 and begin sending within 60 seconds. **Stop**, **Esc**, window close, and detected joystick disconnection stop the stream.
 
 ## Desktop ExpressLRS menu viewer

@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Send joystick axes and buttons to the ThinkNode M7 as CRSF RC channels."""
 import ipaddress
+import json
 import os
+from pathlib import Path
 import socket
+from tempfile import NamedTemporaryFile
 import time
 import tkinter as tk
 from tkinter import ttk
@@ -13,6 +16,38 @@ THROTTLE = 2
 PERIOD = 0.01
 PORT = 5005
 LEARN_AXIS_DELTA = 0.45
+
+
+def mapping_path():
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        return Path(appdata) / "M7 Joystick" / "mappings.json"
+    config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    return Path(config) / "m7-joystick" / "mappings.json"
+
+
+def load_mappings(path):
+    try:
+        profiles = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(profiles, dict):
+        raise ValueError("The joystick mappings file must contain an object.")
+    return profiles
+
+
+def save_mappings(path, profiles):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as output:
+            temporary = Path(output.name)
+            json.dump(profiles, output, indent=2)
+            output.write("\n")
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def crsf_frame(channels):
@@ -55,6 +90,7 @@ class JoystickApp:
         self.preview_at = 0
         self.rescan_needed = False
         self.learning = None
+        self.mapping_file = mapping_path()
         self.controls = []
         self.sources = []
         self.inverted = []
@@ -93,10 +129,12 @@ class JoystickApp:
             value = tk.StringVar(value="—")
             menu = ttk.Combobox(mappings, textvariable=source, state="readonly", width=12)
             menu.grid(row=row, column=column + 1, sticky="ew")
+            menu.bind("<<ComboboxSelected>>", self.save_mapping)
             learn = ttk.Button(mappings, text="Learn", width=6,
                                command=lambda index=index: self.learn(index))
             learn.grid(row=row, column=column + 2, padx=(4, 0))
-            toggle = ttk.Checkbutton(mappings, text="Invert", variable=reverse)
+            toggle = ttk.Checkbutton(mappings, text="Invert", variable=reverse,
+                                     command=self.save_mapping)
             toggle.grid(row=row, column=column + 3, padx=(4, 0))
             ttk.Label(mappings, textvariable=value, width=5, anchor="e").grid(
                 row=row, column=column + 4, padx=(0, 12))
@@ -135,6 +173,15 @@ class JoystickApp:
         buttons = self.joystick.get_numbuttons() if self.joystick else 0
         choices = ["Unmapped"] + [f"Axis {i + 1}" for i in range(axes)] + [
             f"Button {i + 1}" for i in range(buttons)]
+        saved = []
+        load_error = None
+        if self.joystick:
+            try:
+                saved = load_mappings(self.mapping_file).get(self.joystick.get_guid(), [])
+            except (OSError, ValueError) as error:
+                load_error = error
+        if not isinstance(saved, list):
+            saved = []
         for index, (menu, _, learn) in enumerate(self.controls):
             menu.configure(values=choices)
             learn.configure(state="normal" if self.joystick else "disabled")
@@ -144,11 +191,34 @@ class JoystickApp:
                 source = f"Button {index - 3}"
             else:
                 source = "Unmapped"
+            inverted = False
+            if index < len(saved) and isinstance(saved[index], dict):
+                entry = saved[index]
+                if entry.get("source") in choices:
+                    source = entry["source"]
+                    inverted = entry.get("inverted") is True
             self.sources[index].set(source)
-            self.inverted[index].set(False)
+            self.inverted[index].set(inverted)
         self.start_button.configure(state="normal" if self.joystick else "disabled")
         self.status.set("Confirm channel mapping and lower throttle before starting."
                         if self.joystick else "Connect a joystick to begin.")
+        if load_error:
+            self.status.set(f"Using default mappings. Could not load saved mappings: {load_error}")
+
+    def save_mapping(self, event=None):
+        if not self.joystick:
+            return False
+        try:
+            profiles = load_mappings(self.mapping_file)
+            profiles[self.joystick.get_guid()] = [
+                {"source": source.get(), "inverted": inverted.get()}
+                for source, inverted in zip(self.sources, self.inverted)
+            ]
+            save_mappings(self.mapping_file, profiles)
+        except (OSError, ValueError) as error:
+            self.status.set(f"Mapping applied. Could not save mappings: {error}")
+            return False
+        return True
 
     def channels(self):
         return [channel_value(self.joystick, source.get(), invert.get(), index)
@@ -201,7 +271,8 @@ class JoystickApp:
     def assign_learned(self, index, source):
         self.sources[index].set(source)
         self.cancel_learning()
-        self.status.set(f"CH {index + 1} mapped to {source}.")
+        if self.save_mapping():
+            self.status.set(f"CH {index + 1} mapped to {source}. Mapping saved.")
 
     def set_streaming(self, active):
         for widget in (self.address_entry, self.refresh_button):
