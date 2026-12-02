@@ -19,11 +19,11 @@
   },
   "builds": {
     "elrs": {
-      "recipe": "c34c794c4ef93170c0edf0337f65032949d894217977e2dcb7837dbeaf39a246",
+      "recipe": "75252b32ec9a05b39aee7419d1dff102a6ecb95bb5ec9e72c6943db29c6959ca",
       "artifacts": {
-        "build/expresslrs/src/.pio/build/Unified_ESP32S3_LR1121_TX_M7_via_UART/firmware.bin": "4b5a1a0ef75fae507bd2db0793722d5748c998bc8692cebd47d7706288dd3035",
-        "build/expresslrs/src/.pio/build/Unified_ESP32S3_LR1121_TX_M7_via_UART/partitions.bin": "3ac850905326399c498df72573d9916857fc9738a6522b9e0ff3d8afd319bd2c",
-        "build/expresslrs/src/.pio/build/Unified_ESP32S3_LR1121_TX_M7_via_UART/firmware.elf": "5f6655905166582277412424cbbb3011e85d2fe24dfd9d7fadcfc3428ef64e23"
+        "build\\expresslrs\\src\\.pio\\build\\Unified_ESP32S3_LR1121_TX_M7_via_UART\\firmware.bin": "d6b1450d136fd7712a5c6cbd998dd23737635f5c14a865ad2caaee87726f022c",
+        "build\\expresslrs\\src\\.pio\\build\\Unified_ESP32S3_LR1121_TX_M7_via_UART\\partitions.bin": "3ac850905326399c498df72573d9916857fc9738a6522b9e0ff3d8afd319bd2c",
+        "build\\expresslrs\\src\\.pio\\build\\Unified_ESP32S3_LR1121_TX_M7_via_UART\\firmware.elf": "61d866c8f08b23ac1e73fd5e2510b2db2be8836fbc4dee21bf001ea3918f0367"
       }
     },
     "meshtastic": {
@@ -42,7 +42,7 @@
       }
     }
   },
-  "partition_table_sha256": "c38ed989f98eb382368a10e20f36674c4a1e8167eb4736fd6d13a3ebf18d2ef6",
+  "partition_table_sha256": "f45d083461b4c4d29546e98cdb2bb6d1a1723f1bb2258a2f20ee9f23489395b8",
   "images": [
     {
       "file": "bootloader.bin",
@@ -65,8 +65,8 @@
     {
       "file": "expresslrs.bin",
       "offset": 4194304,
-      "size": 1487248,
-      "sha256": "4b5a1a0ef75fae507bd2db0793722d5748c998bc8692cebd47d7706288dd3035"
+      "size": 1486560,
+      "sha256": "d6b1450d136fd7712a5c6cbd998dd23737635f5c14a865ad2caaee87726f022c"
     }
   ]
 }

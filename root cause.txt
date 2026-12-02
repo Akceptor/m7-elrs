@@ -1,0 +1,36 @@
+Root Cause
+  Frequency hopping (FHSSgetNextFreq() + Radio.SetFrequencyReg(...)) only runs inside TXdoneISR()
+  (build/expresslrs/src/src/tx_main.cpp:904-944), which is driven by RISING edges on GPIO_PIN_DIO1 (GPIO 38). A bind
+  phrase itself does not disable FHSS—instead, TXdoneISR() stopped firing while SendRCdataToRF() kept transmitting on
+  the initial frequency:
+  1. Missing LR1110 command adaptations in patches/expresslrs.patch: SetFrequencyReg, GetIrqStatus, TXnb, and
+  ReadPacket still used LR1121-only combined opcodes / clear-on-read behavior on RADIO_LR1110 (causing CMD_ERROR
+  0x00400000 and done=0 in build/m7-irq-diagnostic.log:89-90).
+  2. Async SPI write racing WaitOnBusy(): In build/expresslrs/src/lib/LR1121Driver/LR1121_hal.cpp:132-154,
+  LR1121Hal::WriteCommand used SPIEx.write(), which returns before spi->cmd.usr clears. Back-to-back commands
+  (GetIrqStatus → CLEAR_IRQ → SET_RF_FREQUENCY → SET_RX, and WRITE_BUFFER8 → SET_TX) therefore checked GPIO_PIN_BUSY
+  before the previous command finished clocking out.
+  3. DIO1 wedged HIGH: As seen in build/m7-command-diagnostic.log:78-95 (IRQ samples=285 flags=0x00000404 DIO1=1
+  edges=2, TX=4552 done=2), once DIO1 stays HIGH, attachInterrupt(..., RISING) never fires again, TXdoneISR() stops
+  running, and every TXnb() transmits on the same frequency.
+  4. Startup CALIBRATE_IMAGE timing: LR1121Driver::Begin() returned immediately after
+  LR11XX_SYSTEM_CALIBRATE_IMAGE_OC, exceeding WaitOnBusy()'s 2 ms timeout when Config() ran next.
+  Changes Made
+  Updated patches/expresslrs.patch:290-494:
+
+  • src/lib/LR1121Driver/LR1121_hal.cpp: Use synchronous SPIEx.read(...) in both LR1121Hal::WriteCommand overloads
+  under #if defined(RADIO_LR1110) so NSS rises and BUSY is valid before the next WaitOnBusy().
+  • src/lib/LR1121Driver/LR1121.cpp:
+      • Folded in the RADIO_LR1110 command paths for SetFrequencyReg, GetIrqStatus, TXnb, and ReadPacket.
+      • Added a 25 ms wait and error/IRQ clear after LR11XX_SYSTEM_CALIBRATE_IMAGE_OC in Begin().
+  - Service a pending DIO1 interrupt at the start of the transmit timer, before advancing the nonce
+    or marking the next transmission busy. This lets a delayed TX completion update the previous slot.
+
+Verification
+  - ExpressLRS built successfully from the prepared source, and 19 workflow tests passed.
+  - The prebuilt package contains all four images and passed manifest and partition validation.
+  - The ExpressLRS app was flashed at 0x400000 and esptool verified the written image.
+  - The M7 booted the ExpressLRS slot, and the operator confirmed it was working after the SDR check.
+
+Explicit bind mode uses one frequency by design. Check frequency hopping during normal operation
+with an active RC stream.

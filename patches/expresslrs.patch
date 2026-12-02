@@ -240,7 +240,7 @@ index c45d8d83..41f39526 100644
      {
          handset = new AutoDetect();
 diff --git a/src/lib/LR1121Driver/LR1121.cpp b/src/lib/LR1121Driver/LR1121.cpp
-index e29b495d..fa7bf8e1 100644
+index e29b495d..94bd6d8a 100644
 --- a/src/lib/LR1121Driver/LR1121.cpp
 +++ b/src/lib/LR1121Driver/LR1121.cpp
 @@ -1,5 +1,7 @@
@@ -287,7 +287,20 @@ index e29b495d..fa7bf8e1 100644
      SetDioAsRfSwitch();
      SetDioIrqParams();
  
-@@ -157,6 +170,12 @@ void LR1121Driver::Config(uint8_t bw, uint8_t sf, uint8_t cr, uint32_t regfreq,
+@@ -140,6 +153,12 @@ transitioning from FS mode and the other from Standby mode. This causes the tx d
+     CalImagebuf[0] = ((minimumFrequency / 1000000 ) - 1) / 4;       // Freq1 = floor( (fmin_mhz - 1)/4)
+     CalImagebuf[1] = 1 + ((maximumFrequency / 1000000 ) + 1) / 4;   // Freq2 = ceil( (fmax_mhz + 1)/4)
+     hal.WriteCommand(LR11XX_SYSTEM_CALIBRATE_IMAGE_OC, CalImagebuf, sizeof(CalImagebuf), SX12XX_Radio_All);
++#if defined(RADIO_LR1110)
++    // Image calibration takes ~10-20 ms, longer than WaitOnBusy's 2 ms ISR timeout.
++    delay(25);
++    hal.WriteCommand(LR11XX_SYSTEM_CLEAR_ERRORS_OC, SX12XX_Radio_All);
++    ClearIrqStatus(SX12XX_Radio_All);
++#endif
+ 
+     return true;
+ }
+@@ -157,6 +176,12 @@ void LR1121Driver::Config(uint8_t bw, uint8_t sf, uint8_t cr, uint32_t regfreq,
                            bool setFSKModulation, uint8_t fskSyncWord1, uint8_t fskSyncWord2,
                            SX12XX_Radio_Number_t radioNumber)
  {
@@ -300,7 +313,7 @@ index e29b495d..fa7bf8e1 100644
      PayloadLength = _PayloadLength;
      
      bool isSubGHz = regfreq < 1000000000;
-@@ -303,6 +322,7 @@ void LR1121Driver::CorrectRegisterForSF6(uint8_t sf, SX12XX_Radio_Number_t radio
+@@ -303,6 +328,7 @@ void LR1121Driver::CorrectRegisterForSF6(uint8_t sf, SX12XX_Radio_Number_t radio
      // - Set bit 23 of register at address 0xf20414 to 0.  This information is from Semecth in an email.
      // 3.7.3 WriteRegMemMask32
  
@@ -308,7 +321,7 @@ index e29b495d..fa7bf8e1 100644
      if ((lr11xx_radio_lora_sf_t)sf == LR11XX_RADIO_LORA_SF6)
      {
          uint8_t wrbuf[12];
-@@ -323,6 +343,7 @@ void LR1121Driver::CorrectRegisterForSF6(uint8_t sf, SX12XX_Radio_Number_t radio
+@@ -323,6 +349,7 @@ void LR1121Driver::CorrectRegisterForSF6(uint8_t sf, SX12XX_Radio_Number_t radio
          wrbuf[11] = 0x00;
          hal.WriteCommand(LR11XX_REGMEM_WRITE_REGMEM32_MASK_OC, wrbuf, sizeof(wrbuf), radioNumber);
      }
@@ -316,7 +329,104 @@ index e29b495d..fa7bf8e1 100644
  }
  
  /***
-@@ -815,6 +836,7 @@ void ICACHE_RAM_ATTR LR1121Driver::IsrCallback(SX12XX_Radio_Number_t radioNumber
+@@ -529,6 +556,11 @@ void ICACHE_RAM_ATTR LR1121Driver::SetFrequencyReg(uint32_t freq, SX12XX_Radio_N
+         0xFF,
+         0xFF,
+     };
++#if defined(RADIO_LR1110)
++    hal.WriteCommand(LR11XX_RADIO_SET_RF_FREQUENCY_OC, buf, 4, radioNumber);
++    if (doRx)
++        hal.WriteCommand(LR11XX_RADIO_SET_RX_OC, buf + 4, 3, radioNumber);
++#else
+     if (doRx)
+     {
+         // SetRfFrequency_SetRX
+@@ -539,6 +571,7 @@ void ICACHE_RAM_ATTR LR1121Driver::SetFrequencyReg(uint32_t freq, SX12XX_Radio_N
+         // 7.2.1 SetRfFrequency
+         hal.WriteCommand(LR11XX_RADIO_SET_RF_FREQUENCY_OC, buf, 4, radioNumber);
+     }
++#endif
+ 
+     currFreq = freq;
+ }
+@@ -555,6 +588,11 @@ void LR1121Driver::SetDioIrqParams()
+ uint32_t ICACHE_RAM_ATTR LR1121Driver::GetIrqStatus(SX12XX_Radio_Number_t radioNumber)
+ {
+     uint8_t status[6] = {0};
++#if defined(RADIO_LR1110)
++    hal.ReadCommand(status, sizeof(status), radioNumber);
++    if (status[2] | status[3] | status[4] | status[5])
++        hal.WriteCommand(LR11XX_SYSTEM_CLEAR_IRQ_OC, status + 2, 4, radioNumber);
++#else
+     status[0] = LR11XX_SYSTEM_CLEAR_IRQ_OC >> 8;
+     status[1] = LR11XX_SYSTEM_CLEAR_IRQ_OC & 0xFF;
+     status[2] = 0xFF;
+@@ -562,6 +600,7 @@ uint32_t ICACHE_RAM_ATTR LR1121Driver::GetIrqStatus(SX12XX_Radio_Number_t radioN
+     status[4] = 0xFF;
+     status[5] = 0xFF;
+     hal.ReadCommand(status, sizeof(status), radioNumber);
++#endif
+     return status[2] << 24 | status[3] << 16 | status[4] << 8 | status[5];
+ }
+ 
+@@ -639,8 +678,14 @@ void ICACHE_RAM_ATTR LR1121Driver::TXnb(uint8_t * data, SX12XX_Radio_Number_t ra
+     {
+         memcpy(outBuffer, data, PayloadLength);
+     }
++#if defined(RADIO_LR1110)
++    hal.WriteCommand(LR11XX_REGMEM_WRITE_BUFFER8_OC, outBuffer, PayloadLength, radioNumber);
++    uint8_t timeout[] = {0, 0, 0};
++    hal.WriteCommand(LR11XX_RADIO_SET_TX_OC, timeout, sizeof(timeout), radioNumber);
++#else
+     // experimental WriteBuffer8_SetTx
+     hal.WriteCommand(LR11XX_RADIO_WRITE_BUFFER8_SET_TX, outBuffer, PayloadLength+3, radioNumber);
++#endif
+ 
+ #ifdef DEBUG_LLCC68_OTA_TIMING
+     beginTX = micros();
+@@ -677,9 +722,27 @@ inline void ICACHE_RAM_ATTR LR1121Driver::DecodeRssiSnr(SX12XX_Radio_Number_t ra
+ 
+ bool ICACHE_RAM_ATTR LR1121Driver::RXnbISR(SX12XX_Radio_Number_t radioNumber)
+ {
++#if defined(RADIO_LR1110)
++    uint8_t bufferStatus[3] = {};
++    hal.WriteCommand(LR11XX_RADIO_GET_RXBUFFER_STATUS_OC, radioNumber);
++    hal.ReadCommand(bufferStatus, sizeof(bufferStatus), radioNumber);
++
++    // M7 uses fixed-length implicit LoRa packets, so use the configured payload length.
++    uint8_t bufferRead[] = {bufferStatus[2], PayloadLength};
++    hal.WriteCommand(LR11XX_REGMEM_READ_BUFFER8_OC, bufferRead, sizeof(bufferRead), radioNumber);
++    // Skip the leading SPI status byte and keep the existing payload offset.
++    hal.ReadCommand(rx_buf + 5, PayloadLength + 1, radioNumber);
++
++    uint8_t packetStatus[4] = {};
++    hal.WriteCommand(LR11XX_RADIO_GET_PKT_STATUS_OC, radioNumber);
++    hal.ReadCommand(packetStatus, sizeof(packetStatus), radioNumber);
++    rx_buf[4] = packetStatus[2]; // SNR in quarter-dB units
++    rx_buf[5] = packetStatus[1]; // packet RSSI in negative half-dB units
++#else
+     // GetPacket
+     hal.WriteCommand(LR11XX_RADIO_GET_PACKET, radioNumber);
+     hal.ReadCommand(rx_buf, PayloadLength + 6, radioNumber);
++#endif
+ 
+     if (useFEC)
+     {
+@@ -783,6 +846,13 @@ void ICACHE_RAM_ATTR LR1121Driver::GetLastPacketStats()
+     }
+ }
+ 
++#if defined(RADIO_LR1110)
++void ICACHE_RAM_ATTR LR1121Driver::ServicePendingIrq()
++{
++    IsrCallback_1();
++}
++#endif
++
+ void ICACHE_RAM_ATTR LR1121Driver::IsrCallback_1()
+ {
+     if (digitalRead(GPIO_PIN_DIO1))
+@@ -815,6 +885,7 @@ void ICACHE_RAM_ATTR LR1121Driver::IsrCallback(SX12XX_Radio_Number_t radioNumber
      }
  }
  
@@ -324,7 +434,7 @@ index e29b495d..fa7bf8e1 100644
  struct lr1121UpdateState_s {
      size_t expectedFilesize;
      size_t totalSize;
-@@ -827,6 +849,7 @@ struct lr1121UpdateState_s {
+@@ -827,6 +898,7 @@ struct lr1121UpdateState_s {
  };
  
  static lr1121UpdateState_s *lr1121UpdateState;
@@ -332,7 +442,7 @@ index e29b495d..fa7bf8e1 100644
  
  firmware_version_t LR1121Driver::GetFirmwareVersion(const SX12XX_Radio_Number_t radioNumber, const uint16_t command)
  {
-@@ -842,6 +865,7 @@ firmware_version_t LR1121Driver::GetFirmwareVersion(const SX12XX_Radio_Number_t
+@@ -842,6 +914,7 @@ firmware_version_t LR1121Driver::GetFirmwareVersion(const SX12XX_Radio_Number_t
      };
  }
  
@@ -340,17 +450,28 @@ index e29b495d..fa7bf8e1 100644
  int LR1121Driver::BeginUpdate(const SX12XX_Radio_Number_t radioNumber, const uint32_t expectedSize)
  {
      lr1121UpdateState = new lr1121UpdateState_s;
-@@ -972,3 +996,5 @@ int LR1121Driver::EndUpdate()
+@@ -972,3 +1045,5 @@ int LR1121Driver::EndUpdate()
      lr1121UpdateState = nullptr;
      return retCode;
  }
 +
 +#endif // !RADIO_LR1110: no radio firmware update implementation
 diff --git a/src/lib/LR1121Driver/LR1121.h b/src/lib/LR1121Driver/LR1121.h
-index 3335af04..820d6fc7 100644
+index 3335af04..1878b961 100644
 --- a/src/lib/LR1121Driver/LR1121.h
 +++ b/src/lib/LR1121Driver/LR1121.h
-@@ -51,9 +51,11 @@ public:
+@@ -42,6 +42,10 @@ public:
+     void TXnb(uint8_t * data, SX12XX_Radio_Number_t radioNumber);
+     void RXnb();
+ 
++#if defined(RADIO_LR1110)
++    void ServicePendingIrq();
++#endif
++
+     uint32_t GetIrqStatus(SX12XX_Radio_Number_t radioNumber);
+     void ClearIrqStatus(SX12XX_Radio_Number_t radioNumber);
+ 
+@@ -51,9 +55,11 @@ public:
  
      // Firmware update methods
      firmware_version_t GetFirmwareVersion(SX12XX_Radio_Number_t radioNumber, uint16_t command = LR11XX_SYSTEM_GET_VERSION_OC);
@@ -362,6 +483,35 @@ index 3335af04..820d6fc7 100644
  
  private:
      // constant used for no power change pending
+diff --git a/src/lib/LR1121Driver/LR1121_hal.cpp b/src/lib/LR1121Driver/LR1121_hal.cpp
+index 00000000..00000000 100644
+--- a/src/lib/LR1121Driver/LR1121_hal.cpp
++++ b/src/lib/LR1121Driver/LR1121_hal.cpp
+@@ -138,7 +138,12 @@ void ICACHE_RAM_ATTR LR1121Hal::WriteCommand(uint16_t command, uint8_t *buffer,
+     memcpy(OutBuffer + 2, buffer, size);
+ 
+     WaitOnBusy(radioNumber);
++#if defined(RADIO_LR1110)
++    // Wait for the SPI transfer to finish so the next WaitOnBusy() sees LR1110 BUSY.
++    SPIEx.read(radioNumber, OutBuffer, size + 2);
++#else
+     SPIEx.write(radioNumber, OutBuffer, size + 2);
++#endif
+ }
+ 
+ void ICACHE_RAM_ATTR LR1121Hal::WriteCommand(uint16_t command, SX12XX_Radio_Number_t radioNumber)
+@@ -149,7 +154,11 @@ void ICACHE_RAM_ATTR LR1121Hal::WriteCommand(uint16_t command, SX12XX_Radio_Numb
+     };
+ 
+     WaitOnBusy(radioNumber);
++#if defined(RADIO_LR1110)
++    SPIEx.read(radioNumber, OutBuffer, 2);
++#else
+     SPIEx.write(radioNumber, OutBuffer, 2);
++#endif
+ }
+ 
+ void ICACHE_RAM_ATTR LR1121Hal::ReadCommand(uint8_t *buffer, uint8_t size, SX12XX_Radio_Number_t radioNumber)
 diff --git a/src/lib/LUA/tx_devLUA.cpp b/src/lib/LUA/tx_devLUA.cpp
 index e967c3ba..4d98be95 100644
 --- a/src/lib/LUA/tx_devLUA.cpp
@@ -587,7 +737,7 @@ index 35e6df6b..db4f5362 100644
  
      // Dual Band modes not supported for hardware with only a single LR1121
 diff --git a/src/src/tx_main.cpp b/src/src/tx_main.cpp
-index fc95a716..9d4ddce1 100644
+index fc95a716..ab626955 100644
 --- a/src/src/tx_main.cpp
 +++ b/src/src/tx_main.cpp
 @@ -1,6 +1,9 @@
@@ -621,6 +771,17 @@ index fc95a716..9d4ddce1 100644
    // Do not send a stale channels packet to the RX if one has not been received from the handset
    // *Do* send data if a packet has never been received from handset and the timer is running
    // this is the case when bench testing and TXing without a handset
+@@ -646,6 +656,10 @@ void ICACHE_RAM_ATTR timerCallback()
+     return;
+   }
+ 
++#if defined(RADIO_LR1110)
++  // Process a missed DIO1 edge using the previous slot's transmit state and nonce.
++  Radio.ServicePendingIrq();
++#endif
+   Radio.isFirstRxIrq = true;
+ 
+   // Sync OpenTX to this point
 diff --git a/src/targets/unified.ini b/src/targets/unified.ini
 index 41910147..1e301abb 100644
 --- a/src/targets/unified.ini
