@@ -80,11 +80,13 @@ python tools/m7_joystick.py
 
 Select the joystick and check the live values. Each of the 16 CRSF channels can use an axis or a button, with an optional inversion. The first four default to roll, pitch, throttle, and yaw in that order. Buttons default to channels 5–16. Confirm that order against the receiver's channel mapping before sending. A button sends the low value when released and the high value when pressed.
 
+To assign an input, select **Learn** beside the channel and move an axis or press a button. Press **Esc** to cancel. Mapping is available while sending is stopped.
+
 With the M7 in ExpressLRS mode, lower throttle and select **Start sending**. On a direct Ethernet link, the default target is `192.168.88.50` on UDP port 5005. If the hotspot has already started, reboot the M7 and begin sending within 60 seconds. **Stop**, **Esc**, window close, and detected joystick disconnection stop the stream.
 
 ## Desktop ExpressLRS menu viewer
 
-On Windows, double-click `tools/run_m7_elrs_menu.cmd`. You can also run `python tools/m7_elrs_menu.py` with a Python installation that includes Tk. Keep the M7 in ExpressLRS radio mode, stop the joystick stream, and select **Read menu**. The viewer shows the transmitter's menu and current values over UDP port 5005. Menu commands are displayed for reference.
+On Windows, double-click `tools/run_m7_elrs_menu.cmd`. You can also run `python tools/m7_elrs_menu.py` with a Python installation that includes Tk. Keep the M7 in ExpressLRS radio mode, stop the joystick stream, and select **Read menu**. Select a parameter and choose **Edit value** to change a selection or numeric value. Select a command and choose **Run command**. The tool shows any confirmation the transmitter requests and reports the reply over UDP port 5005. Commands that change firmware slot or radio mode can close the menu connection.
 
 ## Switch applications
 

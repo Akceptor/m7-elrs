@@ -12,6 +12,7 @@ LOW, CENTER, HIGH = 172, 992, 1811
 THROTTLE = 2
 PERIOD = 0.01
 PORT = 5005
+LEARN_AXIS_DELTA = 0.45
 
 
 def crsf_frame(channels):
@@ -53,6 +54,7 @@ class JoystickApp:
         self.next_packet = 0
         self.preview_at = 0
         self.rescan_needed = False
+        self.learning = None
         self.controls = []
         self.sources = []
         self.inverted = []
@@ -62,7 +64,7 @@ class JoystickApp:
         self.device = tk.StringVar()
 
         root.title("M7 Joystick")
-        root.minsize(650, 495)
+        root.minsize(740, 495)
         root.protocol("WM_DELETE_WINDOW", self.close)
         content = ttk.Frame(root, padding=18)
         content.pack(fill="both", expand=True)
@@ -82,7 +84,7 @@ class JoystickApp:
         mappings.grid(row=4, column=0, columnspan=2, sticky="nsew", pady=14)
         channels = ("Roll", "Pitch", "Throttle", "Yaw")
         for index in range(CHANNEL_COUNT):
-            column = 4 * (index // 8)
+            column = 5 * (index // 8)
             row = index % 8
             label = f"CH {index + 1}" + (f"  {channels[index]}" if index < 4 else "")
             ttk.Label(mappings, text=label, width=15).grid(row=row, column=column, sticky="w", pady=2)
@@ -91,11 +93,14 @@ class JoystickApp:
             value = tk.StringVar(value="—")
             menu = ttk.Combobox(mappings, textvariable=source, state="readonly", width=12)
             menu.grid(row=row, column=column + 1, sticky="ew")
+            learn = ttk.Button(mappings, text="Learn", width=6,
+                               command=lambda index=index: self.learn(index))
+            learn.grid(row=row, column=column + 2, padx=(4, 0))
             toggle = ttk.Checkbutton(mappings, text="Invert", variable=reverse)
-            toggle.grid(row=row, column=column + 2, padx=(4, 0))
+            toggle.grid(row=row, column=column + 3, padx=(4, 0))
             ttk.Label(mappings, textvariable=value, width=5, anchor="e").grid(
-                row=row, column=column + 3, padx=(0, 12))
-            self.controls.append((menu, toggle))
+                row=row, column=column + 4, padx=(0, 12))
+            self.controls.append((menu, toggle, learn))
             self.sources.append(source)
             self.inverted.append(reverse)
             self.values.append(value)
@@ -106,7 +111,7 @@ class JoystickApp:
         self.stop_button.grid(row=5, column=1, sticky="w")
         ttk.Label(content, textvariable=self.status, wraplength=610).grid(
             row=6, column=0, columnspan=2, sticky="w", pady=(10, 0))
-        root.bind("<Escape>", lambda _: self.stop())
+        root.bind("<Escape>", self.escape)
         self.refresh_devices()
         root.after(5, self.tick)
 
@@ -124,13 +129,15 @@ class JoystickApp:
             self.select_device()
 
     def select_device(self, event=None):
+        self.cancel_learning()
         self.joystick = self.devices.get(self.device.get())
         axes = self.joystick.get_numaxes() if self.joystick else 0
         buttons = self.joystick.get_numbuttons() if self.joystick else 0
         choices = ["Unmapped"] + [f"Axis {i + 1}" for i in range(axes)] + [
             f"Button {i + 1}" for i in range(buttons)]
-        for index, (menu, _) in enumerate(self.controls):
+        for index, (menu, _, learn) in enumerate(self.controls):
             menu.configure(values=choices)
+            learn.configure(state="normal" if self.joystick else "disabled")
             if index < min(axes, 4):
                 source = f"Axis {index + 1}"
             elif 4 <= index < buttons + 4:
@@ -147,18 +154,68 @@ class JoystickApp:
         return [channel_value(self.joystick, source.get(), invert.get(), index)
                 for index, (source, invert) in enumerate(zip(self.sources, self.inverted))]
 
+    def learn(self, index):
+        if self.socket is not None or not self.joystick:
+            return
+        self.cancel_learning()
+        try:
+            axes = [self.joystick.get_axis(i) for i in range(self.joystick.get_numaxes())]
+            buttons = [self.joystick.get_button(i) for i in range(self.joystick.get_numbuttons())]
+        except self.pygame.error as error:
+            self.status.set(f"Cannot read joystick: {error}")
+            return
+        self.learning = index, axes, buttons
+        self.controls[index][2].configure(text="Cancel", command=self.escape)
+        self.start_button.configure(state="disabled")
+        self.status.set(f"CH {index + 1}: move an axis or press a button. Esc cancels.")
+
+    def cancel_learning(self):
+        if self.learning is not None:
+            index = self.learning[0]
+            self.controls[index][2].configure(text="Learn", command=lambda: self.learn(index))
+            self.learning = None
+            self.start_button.configure(state="normal" if self.joystick else "disabled")
+
+    def escape(self, event=None):
+        if self.learning is not None:
+            self.cancel_learning()
+            self.status.set("Learning canceled.")
+        else:
+            self.stop()
+
+    def poll_learning(self):
+        index, baseline, buttons = self.learning
+        for button, previous in enumerate(buttons):
+            pressed = self.joystick.get_button(button)
+            buttons[button] = pressed
+            if pressed and not previous:
+                self.assign_learned(index, f"Button {button + 1}")
+                return
+        movement = [abs(self.joystick.get_axis(axis) - initial)
+                    for axis, initial in enumerate(baseline)]
+        if movement:
+            axis = max(range(len(movement)), key=movement.__getitem__)
+            if movement[axis] >= LEARN_AXIS_DELTA:
+                self.assign_learned(index, f"Axis {axis + 1}")
+
+    def assign_learned(self, index, source):
+        self.sources[index].set(source)
+        self.cancel_learning()
+        self.status.set(f"CH {index + 1} mapped to {source}.")
+
     def set_streaming(self, active):
         for widget in (self.address_entry, self.refresh_button):
             widget.configure(state="disabled" if active else "normal")
         self.selector.configure(state="disabled" if active else "readonly")
-        for menu, toggle in self.controls:
+        for menu, toggle, learn in self.controls:
             menu.configure(state="disabled" if active else "readonly")
             toggle.configure(state="disabled" if active else "normal")
+            learn.configure(state="disabled" if active or not self.joystick else "normal")
         self.start_button.configure(state="disabled" if active or not self.joystick else "normal")
         self.stop_button.configure(state="normal" if active else "disabled")
 
     def start(self):
-        if self.socket is not None or not self.joystick:
+        if self.socket is not None or not self.joystick or self.learning is not None:
             return
         try:
             target = str(ipaddress.IPv4Address(self.address.get().strip()))
@@ -176,6 +233,7 @@ class JoystickApp:
         self.status.set(f"Sending to {target}:{PORT}. Press Esc to stop.")
 
     def stop(self, message="Stopped sending."):
+        self.cancel_learning()
         if self.socket is not None:
             self.socket.close()
             self.socket = None
@@ -197,9 +255,12 @@ class JoystickApp:
         now = time.monotonic()
         send = self.socket is not None and now >= self.next_packet
         preview = now >= self.preview_at
-        if self.joystick and (send or preview):
+        if self.joystick and (send or preview or self.learning is not None):
             try:
-                channels = self.channels()
+                if self.learning is not None:
+                    self.poll_learning()
+                if send or preview:
+                    channels = self.channels()
                 if send:
                     self.socket.send(crsf_frame(channels))
                     self.next_packet += PERIOD
