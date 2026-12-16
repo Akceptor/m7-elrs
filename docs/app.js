@@ -290,7 +290,7 @@ el.btnBackup.addEventListener("click", async () => {
     setProgress(`Reading ${target.label}...`, 0);
     log(`Reading ${target.label} (0x${target.offset.toString(16)}, ${target.size} bytes)...`);
 
-    const CHUNK_SIZE = 0x40000; // 256 KB chunks to avoid esptool-js large-read limits
+    const CHUNK_SIZE = 0x10000; // 64 KB chunks to avoid serial read timeouts
     const chunks = [];
     let readSoFar = 0;
     while (readSoFar < target.size) {
