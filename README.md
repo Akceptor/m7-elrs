@@ -4,6 +4,9 @@ Local integration project for the ESP32-S3 / LR1110 / CH390D ThinkNode M7. It bu
 
 **Firmware builds and packages, but nothing has been tested on hardware.** See [BUILD-STATUS.md](BUILD-STATUS.md) for build results and the required PlatformIO environment.
 
+## Web Flasher
+https://akceptor.github.io/m7-elrs/
+
 ## Sources and layout
 
 `sources.json` pins ExpressLRS to `Akceptor/ElrsDual` v3.6.3 base revision `288efe1acf223e479f81349d68dda5505135301a` and Meshtastic to `Akceptor/meshtastic_firmware` revision `1b6fd3a06cf8c28494792a61dbfa3e32ce746cde` (`develop-2.7.26`). Patches modify those exact revisions; overlays add board-specific files. Preparation creates independent disposable checkouts under ignored `build/` and leaves sibling repositories unchanged.
