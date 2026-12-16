@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ThinkNode M7 — Dual-Boot Web Flasher (Meshtastic + ExpressLRS)</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="badge">ESP32-S3 · LR1110 · CH390D</div>
+      <h1>ThinkNode M7 Dual-Boot Flasher</h1>
+      <p class="subtitle">
+        Install ExpressLRS alongside Meshtastic with 3× power-cycle slot switching.
+      </p>
+    </header>
+
+    <div id="browser-warning" class="alert alert-warning hidden">
+      <strong>Web Serial API not supported.</strong> Please use Chrome, Edge, or Opera on desktop over HTTPS or localhost.
+    </div>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>1. Connect Device</h2>
+        <span id="connection-status" class="status-pill disconnected">Disconnected</span>
+      </div>
+      <div class="connect-row">
+        <button id="btn-connect" class="btn btn-primary">Connect ThinkNode M7</button>
+        <button id="btn-disconnect" class="btn btn-secondary" disabled>Disconnect</button>
+        <select id="baud-select" aria-label="Baud rate">
+          <option value="115200" selected>115200 baud (safe)</option>
+          <option value="460800">460800 baud</option>
+          <option value="921600">921600 baud</option>
+        </select>
+      </div>
+      <p class="hint">
+        If the board does not enter bootloader automatically, hold <strong>BOOT</strong>, press <strong>RESET</strong>, then release <strong>BOOT</strong>.
+      </p>
+      <div id="chip-info" class="chip-info hidden"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>2. Select Flash Mode</h2>
+      </div>
+
+      <div class="preset-grid">
+        <button class="preset-btn active" data-preset="add-elrs">
+          <span class="preset-title">Add ELRS to Fresh M7</span>
+          <span class="preset-desc">Keeps existing Meshtastic &amp; config. Flashes Bootloader, Partitions, ELRS + initializes ELRS FS &amp; Boot Counter.</span>
+        </button>
+        <button class="preset-btn" data-preset="full-first">
+          <span class="preset-title">Full Dual-Boot (First Install)</span>
+          <span class="preset-desc">Flashes Bootloader, Partitions, Meshtastic, ELRS + initializes ELRS FS &amp; Boot Counter.</span>
+        </button>
+        <button class="preset-btn" data-preset="update-both">
+          <span class="preset-title">Update Both Firmwares</span>
+          <span class="preset-desc">Updates Bootloader, Partitions, Meshtastic &amp; ELRS without erasing ELRS FS or Boot Counter.</span>
+        </button>
+      </div>
+
+      <div class="checklist">
+        <label class="check-item">
+          <input type="checkbox" id="chk-bootloader" checked />
+          <span><strong>Bootloader</strong> (<code>bootloader.bin</code> @ <code>0x0</code>) — 3× power-cycle slot switcher</span>
+        </label>
+        <label class="check-item">
+          <input type="checkbox" id="chk-partitions" checked />
+          <span><strong>Partition Table</strong> (<code>partitions.bin</code> @ <code>0x8000</code>) — shared 8 MB dual-slot layout</span>
+        </label>
+        <label class="check-item">
+          <input type="checkbox" id="chk-meshtastic" />
+          <span><strong>Meshtastic</strong> (<code>meshtastic.bin</code> @ <code>0x10000</code>) — Slot 0 (<code>app0</code>)</span>
+        </label>
+        <label class="check-item">
+          <input type="checkbox" id="chk-expresslrs" checked />
+          <span><strong>ExpressLRS</strong> (<code>expresslrs.bin</code> @ <code>0x400000</code>) — Slot 1 (<code>app1</code>)</span>
+        </label>
+        <label class="check-item">
+          <input type="checkbox" id="chk-init-elrs" checked />
+          <span><strong>Initialize ELRS FS &amp; Boot Counter</strong> (<code>0x700000</code> + <code>0x740000</code>) — required on first install</span>
+        </label>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>3. Flash / OTA / Backup</h2>
+      </div>
+      <div class="action-row">
+        <button id="btn-flash" class="btn btn-accent" disabled>Flash Selected</button>
+        <button id="btn-switch-ota" class="btn btn-primary" disabled>Switch OTA Slot</button>
+      </div>
+
+      <div class="action-row" style="margin-top: 0.75rem;">
+        <select id="backup-target" aria-label="Backup target">
+          <option value="full">Full 8 MB Flash (0x0 – 0x800000)</option>
+          <option value="meshtastic">Meshtastic App (0x10000 – 0x300000)</option>
+          <option value="elrs">ExpressLRS App (0x400000 – 0x700000)</option>
+          <option value="bootloader">Bootloader + Partitions (0x0 – 0x9000)</option>
+        </select>
+        <button id="btn-backup" class="btn btn-secondary" disabled>Backup Selected</button>
+      </div>
+
+      <div id="progress-wrap" class="progress-wrap hidden">
+        <div class="progress-label">
+          <span id="progress-text">Preparing...</span>
+          <span id="progress-pct">0%</span>
+        </div>
+        <div class="progress-bar">
+          <div id="progress-fill" class="progress-fill"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>Console Log</h2>
+        <button id="btn-clear-log" class="btn btn-small">Clear</button>
+      </div>
+      <pre id="console-log" class="console-log"></pre>
+    </section>
+
+    <footer>
+      <p>
+        Switch slots: <strong>3× quick power cycles</strong> (pause ~2s on first two boots),
+        <strong>ELRS Lua → FW Slot</strong>, or <code>meshtastic --reboot-ota</code>.
+      </p>
+    </footer>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
