@@ -61,9 +61,6 @@ const el = {
   btnSwitchOta: document.getElementById("btn-switch-ota"),
   backupTarget: document.getElementById("backup-target"),
   btnBackup: document.getElementById("btn-backup"),
-  btnReadMesh: document.getElementById("btn-read-mesh"),
-  btnReadElrs: document.getElementById("btn-read-elrs"),
-  deviceInfoOut: document.getElementById("device-info-out"),
   progressWrap: document.getElementById("progress-wrap"),
   progressText: document.getElementById("progress-text"),
   progressPct: document.getElementById("progress-pct"),
@@ -293,12 +290,20 @@ el.btnBackup.addEventListener("click", async () => {
     setProgress(`Reading ${target.label}...`, 0);
     log(`Reading ${target.label} (0x${target.offset.toString(16)}, ${target.size} bytes)...`);
 
-    const data = await espLoader.readFlash(target.offset, target.size, (packet, progress, totalSize) => {
-      const pct = totalSize > 0 ? (progress / totalSize) * 100 : 0;
-      setProgress(`Backing up ${target.label}...`, pct);
-    });
+    const CHUNK_SIZE = 0x40000; // 256 KB chunks to avoid esptool-js large-read limits
+    const chunks = [];
+    let readSoFar = 0;
+    while (readSoFar < target.size) {
+      const len = Math.min(CHUNK_SIZE, target.size - readSoFar);
+      const chunkData = await espLoader.readFlash(target.offset + readSoFar, len, (packet, progress) => {
+        const pct = ((readSoFar + progress) / target.size) * 100;
+        setProgress(`Backing up ${target.label}...`, pct);
+      });
+      chunks.push(chunkData);
+      readSoFar += len;
+    }
 
-    const blob = new Blob([data], { type: "application/octet-stream" });
+    const blob = new Blob(chunks, { type: "application/octet-stream" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -393,164 +398,5 @@ el.btnSwitchOta.addEventListener("click", async () => {
     setProgress("OTA switch failed", 0);
   } finally {
     setBusy(false);
-  }
-});
-
-// --- Normal Boot Mode: Meshtastic / ELRS Info ---
-function showDeviceInfo(text) {
-  el.deviceInfoOut.classList.remove("hidden");
-  el.deviceInfoOut.textContent = text;
-}
-
-function parseProtoFields(bytes) {
-  const fields = [];
-  let i = 0;
-  const readVarint = () => {
-    let val = 0, shift = 0;
-    while (i < bytes.length) {
-      const b = bytes[i++];
-      val |= (b & 0x7f) << shift;
-      if ((b & 0x80) === 0) break;
-      shift += 7;
-    }
-    return val >>> 0;
-  };
-  while (i < bytes.length) {
-    const tag = readVarint();
-    const fieldNum = tag >>> 3;
-    const wireType = tag & 0x7;
-    if (wireType === 0) {
-      fields.push({ fieldNum, wireType, value: readVarint() });
-    } else if (wireType === 2) {
-      const len = readVarint();
-      fields.push({ fieldNum, wireType, value: bytes.subarray(i, i + len) });
-      i += len;
-    } else if (wireType === 5) {
-      fields.push({ fieldNum, wireType, value: readU32LE(bytes, i) });
-      i += 4;
-    } else if (wireType === 1) {
-      i += 8;
-    } else {
-      break;
-    }
-  }
-  return fields;
-}
-
-function decodeText(bytes) {
-  return new TextDecoder().decode(bytes);
-}
-
-el.btnReadMesh.addEventListener("click", async () => {
-  let serPort = null;
-  try {
-    serPort = await navigator.serial.requestPort();
-    await serPort.open({ baudRate: 115200 });
-    showDeviceInfo("Requesting Meshtastic node list...");
-
-    const writer = serPort.writable.getWriter();
-    // ToRadio { want_config_id: 1 } framed with 0x94 0xC3
-    await writer.write(new Uint8Array([0x94, 0xc3, 0x00, 0x02, 0x18, 0x01]));
-    writer.releaseLock();
-
-    const reader = serPort.readable.getReader();
-    const chunks = [];
-    const deadline = Date.now() + 2500;
-    while (Date.now() < deadline) {
-      const res = await Promise.race([
-        reader.read(),
-        new Promise((r) => setTimeout(() => r({ done: true }), Math.max(50, deadline - Date.now()))),
-      ]);
-      if (res.done || !res.value) break;
-      chunks.push(res.value);
-    }
-    reader.releaseLock();
-
-    const totalLen = chunks.reduce((s, c) => s + c.length, 0);
-    const buf = new Uint8Array(totalLen);
-    let off = 0;
-    for (const c of chunks) {
-      buf.set(c, off);
-      off += c.length;
-    }
-
-    const nodes = [];
-    let myNodeNum = null;
-    for (let idx = 0; idx + 4 < buf.length; idx++) {
-      if (buf[idx] === 0x94 && buf[idx + 1] === 0xc3) {
-        const len = (buf[idx + 2] << 8) | buf[idx + 3];
-        if (len > 0 && idx + 4 + len <= buf.length) {
-          const payload = buf.subarray(idx + 4, idx + 4 + len);
-          for (const f of parseProtoFields(payload)) {
-            if (f.fieldNum === 3 && f.wireType === 2) {
-              const myF = parseProtoFields(f.value).find((x) => x.fieldNum === 1);
-              if (myF) myNodeNum = myF.value;
-            } else if (f.fieldNum === 4 && f.wireType === 2) {
-              const nf = parseProtoFields(f.value);
-              const num = nf.find((x) => x.fieldNum === 1)?.value;
-              const userBytes = nf.find((x) => x.fieldNum === 2 && x.wireType === 2)?.value;
-              let shortName = "", longName = "";
-              if (userBytes) {
-                const uf = parseProtoFields(userBytes);
-                const lf = uf.find((x) => x.fieldNum === 2 && x.wireType === 2);
-                const sf = uf.find((x) => x.fieldNum === 3 && x.wireType === 2);
-                if (lf) longName = decodeText(lf.value);
-                if (sf) shortName = decodeText(sf.value);
-              }
-              if (num !== undefined) {
-                nodes.push(`!${num.toString(16).padStart(8, "0")}  ${shortName || "????"}  ${longName || "(unknown)"}`);
-              }
-            }
-          }
-          idx += 3 + len;
-        }
-      }
-    }
-
-    if (nodes.length === 0 && myNodeNum === null) {
-      showDeviceInfo("No Meshtastic protobuf frames received. Make sure the M7 is booted in Meshtastic mode.");
-    } else {
-      const header = myNodeNum !== null ? `My Node: !${myNodeNum.toString(16).padStart(8, "0")}\n` : "";
-      showDeviceInfo(`${header}Nodes around (${nodes.length}):\n${nodes.join("\n")}`);
-    }
-  } catch (err) {
-    showDeviceInfo(`Meshtastic read error: ${err.message}`);
-  } finally {
-    if (serPort) {
-      try { await serPort.close(); } catch {}
-    }
-  }
-});
-
-el.btnReadElrs.addEventListener("click", async () => {
-  let serPort = null;
-  try {
-    serPort = await navigator.serial.requestPort();
-    await serPort.open({ baudRate: 115200 });
-    showDeviceInfo("Listening on USB serial (115200 baud) for 2s...\nNote: Full ELRS Lua menu is served over Ethernet UDP port 5005 (see tools/m7_elrs_menu.py).");
-
-    const reader = serPort.readable.getReader();
-    let text = "";
-    const deadline = Date.now() + 2000;
-    while (Date.now() < deadline) {
-      const res = await Promise.race([
-        reader.read(),
-        new Promise((r) => setTimeout(() => r({ done: true }), Math.max(50, deadline - Date.now()))),
-      ]);
-      if (res.done || !res.value) break;
-      text += new TextDecoder().decode(res.value);
-    }
-    reader.releaseLock();
-
-    showDeviceInfo(
-      `ELRS Serial Output:\n${text.trim() || "(no serial output)"}\n\n` +
-      `Tip: For full ELRS Lua menu & parameters, run tools/m7_elrs_menu.py over Ethernet (192.168.88.50:5005).`
-    );
-  } catch (err) {
-    showDeviceInfo(`ELRS serial read error: ${err.message}`);
-  } finally {
-    if (serPort) {
-      try { await serPort.close(); } catch {}
-    }
   }
 });
