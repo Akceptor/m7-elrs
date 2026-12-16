@@ -290,12 +290,20 @@ el.btnBackup.addEventListener("click", async () => {
     setProgress(`Reading ${target.label}...`, 0);
     log(`Reading ${target.label} (0x${target.offset.toString(16)}, ${target.size} bytes)...`);
 
-    const data = await espLoader.readFlash(target.offset, target.size, (packet, progress, totalSize) => {
-      const pct = totalSize > 0 ? (progress / totalSize) * 100 : 0;
-      setProgress(`Backing up ${target.label}...`, pct);
-    });
+    const CHUNK_SIZE = 0x40000; // 256 KB chunks to avoid esptool-js large-read limits
+    const chunks = [];
+    let readSoFar = 0;
+    while (readSoFar < target.size) {
+      const len = Math.min(CHUNK_SIZE, target.size - readSoFar);
+      const chunkData = await espLoader.readFlash(target.offset + readSoFar, len, (packet, progress) => {
+        const pct = ((readSoFar + progress) / target.size) * 100;
+        setProgress(`Backing up ${target.label}...`, pct);
+      });
+      chunks.push(chunkData);
+      readSoFar += len;
+    }
 
-    const blob = new Blob([data], { type: "application/octet-stream" });
+    const blob = new Blob(chunks, { type: "application/octet-stream" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
